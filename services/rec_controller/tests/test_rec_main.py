@@ -1,12 +1,12 @@
 import asyncio
 import json
-import ssl
-import sys
-from types import ModuleType
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+import trustme
+from insights.storage import LocalStorage, call_prefix
 from rec_controller import __main__ as app
 from rec_controller.esl import EslError
 
@@ -80,20 +80,15 @@ def test_esl_session_logs_in_and_sends_tap_command(monkeypatch: pytest.MonkeyPat
     assert handled == [{"Event-Name": "CHANNEL_ANSWER"}]
 
 
-def test_build_wires_insights(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    def context(**files: Any) -> ssl.SSLContext:
-        return ssl.create_default_context()
-
-    modules: dict[str, dict[str, Any]] = {
-        "storage": {"LocalStorage": lambda path: object(), "call_prefix": lambda u, t: u},
-        "tls": {"client_context": context},
-    }
-    for name, attrs in modules.items():
-        module = ModuleType(f"insights.{name}")
-        module.__dict__.update(attrs)
-        monkeypatch.setitem(sys.modules, f"insights.{name}", module)
+def test_build_wires_insights(tmp_path: Path) -> None:
+    ca = trustme.CA()
+    ca.cert_pem.write_to_path(tmp_path / "ca.crt")
+    leaf = ca.issue_cert("rec-controller")
+    leaf.cert_chain_pems[0].write_to_path(tmp_path / "tls.crt")
+    leaf.private_key_pem.write_to_path(tmp_path / "tls.key")
     (tmp_path / "esl_password").write_text("pw\n")
     env = {
+        "DATA_DIR": str(tmp_path),
         "API_INTERNAL_URL": "https://api:8200",
         "JOBS_URL": "https://insights-worker:8100/jobs",
         "TAP_URL": "wss://tap-receiver:9300/tap",
@@ -103,5 +98,7 @@ def test_build_wires_insights(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) ->
     link, controller = app.build(env, tmp_path)
     assert (link.host, link.port) == ("freeswitch", 8022)
     assert controller.tap_url == env["TAP_URL"]
+    assert controller.call_prefix is call_prefix
+    assert isinstance(controller.storage, LocalStorage)
     with pytest.raises(ValueError):
         app.build({**env, "TAP_URL": "ws://tap-receiver:9300/tap"}, tmp_path)

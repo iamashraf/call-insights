@@ -4,11 +4,11 @@ import json
 import os
 import wave
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO
 
 import pytest
+from insights.storage import LocalStorage, call_prefix
 from rec_controller.controller import Controller
 
 UUID = "6f1c2b3a-1111-4222-8333-944455556666"
@@ -17,35 +17,11 @@ PREFIX = f"2025/12/02/{UUID}"
 AUDIO = b"RIFF" + b"\x01" * 5000
 
 
-class Storage:
-    def __init__(self, root: Path) -> None:
-        self.root = root
-
-    def path(self, key: str) -> Path:
-        return self.root / key
-
-    def open_writer(self, key: str) -> BinaryIO:
-        self.path(key).parent.mkdir(parents=True, exist_ok=True)
-        return self.path(key).open("wb")
-
-    def put(self, key: str, data: bytes) -> None:
-        with self.open_writer(key) as f:
-            f.write(data)
-
-    def list(self, prefix: str) -> list[str]:
-        keys = (p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
-        return sorted(k for k in keys if k.startswith(prefix))
-
-
-def prefix(uuid: str, started_at: datetime) -> str:
-    return f"{started_at:%Y/%m/%d}/{uuid}"
-
-
 class World:
     def __init__(self, tmp: Path, **kw: Any) -> None:
         self.recordings = tmp / "recordings"
         self.recordings.mkdir()
-        self.storage = Storage(tmp / "data")
+        self.storage = LocalStorage(tmp / "data")
         self.commands: list[str] = []
         self.events: list[tuple[str, dict[str, Any]]] = []
         self.jobs: list[str] = []
@@ -67,7 +43,7 @@ class World:
 
         self.controller = Controller(
             self.storage,
-            prefix,
+            call_prefix,
             post_event,
             post_job,
             send,

@@ -1,7 +1,6 @@
-"""Entrypoint, and the only module that touches the shared `insights` package."""
+"""Entrypoint: wires the shared `insights` package into the controller."""
 
 import asyncio
-import importlib
 import logging
 import re
 import ssl
@@ -12,6 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from insights import logging as insights_logging
+from insights import tls
+from insights.storage import LocalStorage, call_prefix
 
 from rec_controller import esl
 from rec_controller.controller import Controller, PostEvent, PostJob
@@ -20,10 +22,6 @@ from rec_controller.esl import EslError
 log = logging.getLogger(__name__)
 
 SECRETS = Path("/run/secrets")
-
-
-def _insights(name: str) -> Any:
-    return importlib.import_module(f"insights.{name}")
 
 
 def _log_failure(task: asyncio.Task[None]) -> None:
@@ -103,24 +101,21 @@ def posters(client: httpx.AsyncClient, api_url: str, jobs_url: str) -> tuple[Pos
 
 
 def build(env: Mapping[str, str], secrets: Path) -> tuple[EslLink, Controller]:
-    tls = _insights("tls").client_context(
-        ca=secrets / "ca.crt", cert=secrets / "tls.crt", key=secrets / "tls.key"
-    )
+    context = tls.client_context(ca=secrets / "ca.crt", cert=secrets / "tls.crt", key=secrets / "tls.key")
     tap_url = env["TAP_URL"]
     if not re.fullmatch(r"wss://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._/-]*", tap_url):
         raise ValueError("TAP_URL must be a plain wss:// URL")
     link = EslLink(
         env.get("ESL_HOST", "freeswitch"),
         int(env.get("ESL_PORT", "8022")),
-        tls,
+        context,
         (secrets / "esl_password").read_text().strip(),
     )
-    client = httpx.AsyncClient(verify=tls, timeout=10, trust_env=False)
+    client = httpx.AsyncClient(verify=context, timeout=10, trust_env=False)
     post_event, post_job = posters(client, env["API_INTERNAL_URL"], env["JOBS_URL"])
-    storage = _insights("storage")
     controller = Controller(
-        storage.LocalStorage(Path(env.get("DATA_DIR", "/data/calls"))),
-        storage.call_prefix,
+        LocalStorage(Path(env.get("DATA_DIR", "/data/calls"))),
+        call_prefix,
         post_event,
         post_job,
         link.send,
@@ -131,7 +126,7 @@ def build(env: Mapping[str, str], secrets: Path) -> tuple[EslLink, Controller]:
 
 
 async def main() -> None:
-    _insights("logging").setup("rec-controller")
+    insights_logging.setup("rec-controller")
     link, controller = build(environ, SECRETS)
     await link.run(controller.handle, controller.sweep)
 

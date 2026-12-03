@@ -9,7 +9,8 @@ from typing import Any
 
 import pytest
 import trustme
-from tap_fakes import UUID, FakeStorage, call_prefix, frame, start_msg
+from insights.storage import LocalStorage, call_prefix
+from tap_fakes import UUID, frame, start_msg
 from tap_receiver.live import LiveAnalyzer, LiveCall
 from tap_receiver.protocol import parse_frame
 from tap_receiver.server import TapServer
@@ -41,7 +42,7 @@ def client_ssl(name: str | None = "freeswitch") -> ssl.SSLContext:
 Dial = Callable[..., Any]
 
 
-def run(storage: FakeStorage, scenario: Callable[[Dial, TapServer], Awaitable[None]], **kw: Any) -> None:
+def run(storage: LocalStorage, scenario: Callable[[Dial, TapServer], Awaitable[None]], **kw: Any) -> None:
     async def main() -> None:
         tap = TapServer(storage, call_prefix, TOKEN, **{"resume_grace": 0.2, "start_timeout": 0.5, **kw})
         server = await tap.serve("localhost", 0, server_ssl())
@@ -69,12 +70,12 @@ def run(storage: FakeStorage, scenario: Callable[[Dial, TapServer], Awaitable[No
     asyncio.run(main())
 
 
-def stats(storage: FakeStorage) -> dict[str, Any]:
+def stats(storage: LocalStorage) -> dict[str, Any]:
     data: dict[str, Any] = json.loads(storage.path(f"{PREFIX}/tap-stats.json").read_bytes())
     return data
 
 
-def frames_in_wav(storage: FakeStorage) -> int:
+def frames_in_wav(storage: LocalStorage) -> int:
     with wave.open(str(storage.path(f"{PREFIX}/tap-stereo.wav"))) as w:
         return int(w.getnframes()) // 320
 
@@ -84,7 +85,7 @@ async def until(cond: Callable[[], bool]) -> None:
         await asyncio.sleep(0.01)
 
 
-def done(storage: FakeStorage) -> bool:
+def done(storage: LocalStorage) -> bool:
     return storage.path(f"{PREFIX}/tap-stats.json").exists()
 
 
@@ -100,7 +101,7 @@ async def closed(ws: ClientConnection) -> int:
     return ws.close_code
 
 
-def test_call_end_to_end(storage: FakeStorage) -> None:
+def test_call_end_to_end(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
             assert ws.subprotocol == "audio-tap.v1"
@@ -129,7 +130,7 @@ def test_call_end_to_end(storage: FakeStorage) -> None:
         ({"subprotocols": ["chat"]}, 400),
     ],
 )
-def test_handshake_refused(storage: FakeStorage, kw: dict[str, Any], status: int) -> None:
+def test_handshake_refused(storage: LocalStorage, kw: dict[str, Any], status: int) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         with pytest.raises(InvalidStatus) as e:
             async with dial(**kw):
@@ -139,7 +140,7 @@ def test_handshake_refused(storage: FakeStorage, kw: dict[str, Any], status: int
     run(storage, scenario)
 
 
-def test_no_client_certificate_refused(storage: FakeStorage) -> None:
+def test_no_client_certificate_refused(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         with pytest.raises((OSError, InvalidMessage)):  # the TLS handshake fails; never an upgrade
             async with dial(name=None):
@@ -149,7 +150,7 @@ def test_no_client_certificate_refused(storage: FakeStorage) -> None:
 
 
 @pytest.mark.parametrize("first", [frame(0), '{"type":"stop","reason":"x"}', "junk", start_msg(version=9)])
-def test_first_message_must_be_valid_start(storage: FakeStorage, first: str | bytes) -> None:
+def test_first_message_must_be_valid_start(storage: LocalStorage, first: str | bytes) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
             await ws.send(first)
@@ -159,7 +160,7 @@ def test_first_message_must_be_valid_start(storage: FakeStorage, first: str | by
     run(storage, scenario)
 
 
-def test_start_timeout(storage: FakeStorage) -> None:
+def test_start_timeout(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
             assert await closed(ws) == 1008
@@ -168,7 +169,7 @@ def test_start_timeout(storage: FakeStorage) -> None:
 
 
 @pytest.mark.parametrize("bad", [b"junk", frame(1, flags=4), "junk", start_msg(), b"x" * 70000])
-def test_bad_input_mid_call_closes_and_keeps_audio(storage: FakeStorage, bad: str | bytes) -> None:
+def test_bad_input_mid_call_closes_and_keeps_audio(storage: LocalStorage, bad: str | bytes) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
             await ws.send(start_msg())
@@ -182,7 +183,7 @@ def test_bad_input_mid_call_closes_and_keeps_audio(storage: FakeStorage, bad: st
     run(storage, scenario)
 
 
-def test_resume_after_disconnect(storage: FakeStorage) -> None:
+def test_resume_after_disconnect(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
             await ws.send(start_msg())
@@ -205,7 +206,7 @@ def test_resume_after_disconnect(storage: FakeStorage) -> None:
     run(storage, scenario, resume_grace=5)
 
 
-def test_resumed_start_takes_over_half_open_connection(storage: FakeStorage) -> None:
+def test_resumed_start_takes_over_half_open_connection(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as old, dial() as new:
             await old.send(start_msg())
@@ -221,7 +222,7 @@ def test_resumed_start_takes_over_half_open_connection(storage: FakeStorage) -> 
     run(storage, scenario)
 
 
-def test_fresh_start_cannot_overwrite_live_call(storage: FakeStorage) -> None:
+def test_fresh_start_cannot_overwrite_live_call(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as first, dial() as second:
             await first.send(start_msg())
@@ -237,7 +238,7 @@ def test_fresh_start_cannot_overwrite_live_call(storage: FakeStorage) -> None:
     run(storage, scenario)
 
 
-def test_storage_failure_closes_only_that_tap(storage: FakeStorage) -> None:
+def test_storage_failure_closes_only_that_tap(storage: LocalStorage) -> None:
     real = storage.path
 
     def broken(key: str) -> Any:
@@ -257,7 +258,7 @@ def test_storage_failure_closes_only_that_tap(storage: FakeStorage) -> None:
     run(storage, scenario)
 
 
-def test_shutdown_finalizes_live_calls(storage: FakeStorage) -> None:
+def test_shutdown_finalizes_live_calls(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
             await ws.send(start_msg())
@@ -283,7 +284,7 @@ class HungCall:
         self.closed = True
 
 
-def test_analysis_errors_do_not_touch_audio(storage: FakeStorage) -> None:
+def test_analysis_errors_do_not_touch_audio(storage: LocalStorage) -> None:
     call = HungCall()
 
     async def scenario(dial: Dial, tap: TapServer) -> None:
@@ -298,7 +299,7 @@ def test_analysis_errors_do_not_touch_audio(storage: FakeStorage) -> None:
     run(storage, scenario, analyzer=lambda uuid: call)
 
 
-def test_hung_live_pipeline_leaves_wav_complete(storage: FakeStorage) -> None:
+def test_hung_live_pipeline_leaves_wav_complete(storage: LocalStorage) -> None:
     async def hang(*args: Any) -> Any:
         await asyncio.Event().wait()
 
@@ -342,7 +343,7 @@ def test_hung_live_pipeline_leaves_wav_complete(storage: FakeStorage) -> None:
     run(storage, scenario, analyzer=start)
 
 
-def test_pause_events_and_unknown_messages(storage: FakeStorage) -> None:
+def test_pause_events_and_unknown_messages(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
             await ws.send(start_msg())
@@ -359,7 +360,7 @@ def test_pause_events_and_unknown_messages(storage: FakeStorage) -> None:
     run(storage, scenario)
 
 
-def test_shutdown_saves_audio_before_waiting_for_peers(storage: FakeStorage) -> None:
+def test_shutdown_saves_audio_before_waiting_for_peers(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
             await ws.send(start_msg())
@@ -391,7 +392,7 @@ OTHER = "7f1c2b3a-1111-4222-8333-944455556666"
 
 @pytest.mark.parametrize("slow", ["finalize", "_reload"])
 def test_slow_disk_work_does_not_stall_other_taps(
-    storage: FakeStorage, monkeypatch: pytest.MonkeyPatch, slow: str
+    storage: LocalStorage, monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
     release, entered = threading.Event(), threading.Event()
     stalled: list[bool] = []
@@ -425,7 +426,7 @@ def test_slow_disk_work_does_not_stall_other_taps(
 
 
 def test_late_resume_waits_for_the_finalize_in_progress(
-    storage: FakeStorage, monkeypatch: pytest.MonkeyPatch
+    storage: LocalStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = CallSession.finalize
 
@@ -450,7 +451,7 @@ def test_late_resume_waits_for_the_finalize_in_progress(
     run(storage, scenario, resume_grace=0.05)
 
 
-def test_recover_publishes_what_a_crash_left(storage: FakeStorage) -> None:
+def test_recover_publishes_what_a_crash_left(storage: LocalStorage) -> None:
     CallSession(storage, PREFIX).write(parse_frame(frame(0)))
 
     async def main() -> None:

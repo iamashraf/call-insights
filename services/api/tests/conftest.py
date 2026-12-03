@@ -1,39 +1,17 @@
 import json
 from collections.abc import Iterator, Mapping
-from datetime import datetime
 from pathlib import Path
 
 import pytest
 from api.app import Deps, create_apps
 from fastapi.testclient import TestClient
+from insights.storage import LocalStorage, call_prefix
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 ORIGIN = "https://localhost:8443"
 PASSWORD = "correct horse battery"
 UUID = "0b6f9a52-1111-4222-8333-444455556666"
 PREFIX = f"2026/12/02/{UUID}"
-
-
-class FakeStorage:
-    """Stand-in for insights.storage.LocalStorage (only what the api uses)."""
-
-    def __init__(self, root: Path) -> None:
-        self.root = root
-
-    def get(self, key: str) -> bytes:
-        return (self.root / key).read_bytes()
-
-    def path(self, key: str) -> Path:
-        return self.root / key
-
-    def write(self, key: str, data: bytes) -> None:
-        p = self.root / key
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(data)
-
-
-def call_prefix(uuid: str, started_at: datetime) -> str:
-    return f"{started_at:%Y/%m/%d}/{uuid}"
 
 
 class Clock:
@@ -69,7 +47,7 @@ class Env:
     ORIGIN, PASSWORD, UUID, PREFIX = ORIGIN, PASSWORD, UUID, PREFIX
 
     def __init__(self, tmp: Path) -> None:
-        self.storage = FakeStorage(tmp / "calls")
+        self.storage = LocalStorage(tmp / "calls")
         self.scenarios = tmp / "scenarios"
         self.scenarios.mkdir()
         (self.scenarios / "billing-dispute.yaml").write_text(

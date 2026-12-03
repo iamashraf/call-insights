@@ -38,7 +38,7 @@ def test_lifecycle_from_events_to_ready(env: Any) -> None:
 
     env.end()
     assert detail(env)["call"]["status"] == "processing"
-    env.storage.write(f"{env.PREFIX}/insights.json", json.dumps({"summary": "final"}).encode())
+    env.storage.put(f"{env.PREFIX}/insights.json", json.dumps({"summary": "final"}).encode())
     assert env.put() == 204
     assert env.event("insights_ready", {}) == 204
     d = detail(env)
@@ -80,7 +80,7 @@ def test_put_for_unknown_call_is_filled_from_metadata(env: Any) -> None:
         "source": "scenario:billing-dispute", "caller": "1001", "callee": "5000",
         "started_at": "2026-12-02T09:00:00Z", "ended_at": "2026-12-02T09:02:00Z", "duration_s": 120,
     }  # fmt: skip
-    env.storage.write(f"{env.PREFIX}/metadata.json", json.dumps(meta).encode())
+    env.storage.put(f"{env.PREFIX}/metadata.json", json.dumps(meta).encode())
     assert env.put() == 204
     call = detail(env)["call"]
     assert (call["source"], call["duration"], call["status"]) == ("scenario:billing-dispute", 120, "ready")
@@ -166,7 +166,7 @@ def test_unknown_or_malformed_uuid(env: Any) -> None:
 def test_audio_streams_with_ranges(env: Any) -> None:
     env.login()
     env.start()
-    env.storage.write(f"{env.PREFIX}/baseline-stereo.wav", bytes(range(100)))
+    env.storage.put(f"{env.PREFIX}/baseline-stereo.wav", bytes(range(100)))
     url = f"/api/calls/{env.UUID}/audio"
     assert env.public.get(url).status_code == 404  # still in progress
     env.end()
@@ -185,7 +185,7 @@ def test_audio_falls_back_to_tap_file_only_once_processing_is_over(env: Any, fin
     env.login()
     env.start()
     env.end()
-    env.storage.write(f"{env.PREFIX}/tap-stereo.wav", b"tap")
+    env.storage.put(f"{env.PREFIX}/tap-stereo.wav", b"tap")
     url = f"/api/calls/{env.UUID}/audio"
     assert env.public.get(url).status_code == 404  # the tap file may still be being written
     env.event(finish, {} if finish == "insights_ready" else {"reason": "x"})
