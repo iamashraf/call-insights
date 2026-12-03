@@ -135,6 +135,31 @@ def test_download_holds_a_cache_wide_lock(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert held == [True]
 
 
+def test_download_lock_wait_is_bounded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import fcntl
+
+    monkeypatch.setenv("MODELSCOPE_CACHE", str(tmp_path))
+    monkeypatch.setattr(tone, "LOCK_WAIT_S", 0.2)
+    hub = types.ModuleType("hub")
+    hub.snapshot_download = lambda *a, **k: pytest.fail("downloaded without the lock")  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "modelscope.hub.snapshot_download", hub)
+    with (tmp_path / ".emotion2vec_plus_base.lock").open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)  # another service is downloading and stalled
+        with pytest.raises(TimeoutError):
+            tone._model_dir()
+
+
+def test_ready_only_after_a_successful_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tone, "_ready", threading.Event())
+    monkeypatch.setattr(tone, "_model", lambda: (_ for _ in ()).throw(RuntimeError("no model")))
+    with pytest.raises(RuntimeError):
+        asyncio.run(tone.warm())
+    assert not tone.ready()
+    monkeypatch.setattr(tone, "_model", lambda: None)
+    asyncio.run(tone.warm())
+    assert tone.ready()
+
+
 def test_classify_async_uses_its_own_single_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     threads: list[str] = []
 

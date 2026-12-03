@@ -43,7 +43,8 @@ def tones(out: str) -> None:
     said = {s: to_8k(*piper(v, t)).tobytes() for s, v, t in SPEECH}
     for name, hz in (("caller", CALLER_HZ), ("agent", AGENT_HZ)):
         tone = b"".join(
-            struct.pack("<h", int(8000 * math.sin(2 * math.pi * hz * i / 8000))) for i in range(8000 * SECONDS)
+            struct.pack("<h", int(8000 * math.sin(2 * math.pi * hz * i / 8000)))
+            for i in range(8000 * SECONDS)
         )
         # Caller speaks, then agent; each side is silent while the other talks.
         speech = b"".join(gap + (said[s] if s == name else b"\0" * len(said[s])) for s, _, _ in SPEECH)

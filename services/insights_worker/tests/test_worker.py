@@ -117,6 +117,7 @@ class Fakes:
         monkeypatch.setenv("OLLAMA_MODEL", "test-llm")
         # Default: the whole channel is one utterance starting at 0.
         monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(0.0, pcm)])
+        monkeypatch.setattr(tone, "ready", lambda: True)
 
 
 @pytest.fixture
@@ -177,15 +178,68 @@ def test_each_utterance_is_transcribed_alone_at_its_offset(
         return [Segment(start=0.2, end=1.0, text="caller" if first > 0 else "agent")]
 
     def utterances(pcm: bytes) -> list[tuple[float, bytes]]:
-        return [(3.0, pcm[:32000]), (10.0, pcm[:16000])]
+        return [(3.0, pcm[:32000]), (10.0, pcm[:48000])]
 
     monkeypatch.setattr(clients, "transcribe", transcribe)
     monkeypatch.setattr(pipeline, "utterances", utterances)
     out = _analyze()
-    assert sorted(sent) == [8000, 8000, 16000, 16000]  # one request per utterance, never the channel
+    assert sorted(sent) == [16000, 16000, 24000, 24000]  # one request per utterance, never the channel
     assert sorted((t.t, t.end, t.speaker) for t in out.turns) == [
         (3.2, 4.0, "agent"), (3.2, 4.0, "caller"), (10.2, 11.0, "agent"), (10.2, 11.0, "caller"),
     ]
+
+
+def test_failed_whisper_request_is_retried_once_then_skipped(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+
+    async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
+        with wave.open(io.BytesIO(wav)) as w:
+            n = w.getnframes()
+        calls.append(n)
+        if n == 32000:  # the 2 s utterance always fails
+            raise httpx.ConnectError("whisper down")
+        return [Segment(start=0, end=1, text="ok")]
+
+    monkeypatch.setattr(clients, "transcribe", transcribe)
+    monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(1.0, pcm[:64000]), (5.0, pcm[:32000])])
+    out = _analyze()
+    assert calls.count(32000) == 4  # two channels, two attempts each
+    assert sorted((t.t, t.speaker) for t in out.turns) == [(5.0, "agent"), (5.0, "caller")]
+
+
+def test_job_fails_when_every_whisper_request_fails(fakes: Fakes, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
+        raise httpx.ConnectError("whisper down")
+
+    monkeypatch.setattr(clients, "transcribe", transcribe)
+    with pytest.raises(RuntimeError, match="whisper"):
+        _analyze()
+
+
+def test_short_utterance_is_padded_to_1s_and_end_clamped(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[int] = []
+
+    async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
+        with wave.open(io.BytesIO(wav)) as w:
+            sent.append(w.getnframes())
+        return [Segment(start=0.1, end=1.0, text="hi")]  # end inside the padding
+
+    monkeypatch.setattr(clients, "transcribe", transcribe)
+    monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(2.0, pcm[:16000])])  # 0.5 s
+    out = _analyze()
+    assert sent == [16000, 16000]
+    assert {(t.t, t.end) for t in out.turns} == {(2.1, 2.5)}
+
+
+def test_tone_is_unknown_while_the_model_is_not_ready(fakes: Fakes, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tone, "ready", lambda: False)
+    monkeypatch.setattr(tone, "classify", lambda pcm: pytest.fail("classify called"))
+    out = _analyze()
+    assert out.turns and {t.tone for t in out.turns} == {"unknown"}
 
 
 def test_utterances_uses_the_vad_segmenter(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -361,11 +415,38 @@ def test_file_io_runs_off_the_event_loop(
     assert on_loop == [] and f"{PREFIX}/insights.json" in LocalStorage(tmp_path).list("")
 
 
-def test_tone_model_is_warmed_before_the_first_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tone_model_is_warmed_at_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     warmed = threading.Event()
     monkeypatch.setattr(tone, "_model", warmed.set)
     with TestClient(create_app(_worker(tmp_path, Api()))):
         assert warmed.wait(5)
+
+
+def test_jobs_run_while_the_tone_model_is_stuck(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+
+    async def stuck() -> None:
+        await asyncio.to_thread(release.wait)
+
+    monkeypatch.setattr(tone, "warm", stuck)
+    monkeypatch.setattr(tone, "ready", lambda: False)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+
+    async def main() -> None:
+        runner = asyncio.create_task(w.run())
+        w.submit(UUID)
+        try:
+            await asyncio.wait_for(w.queue.join(), 5)
+        finally:
+            release.set()  # before asyncio.run waits for the warm-up thread
+            runner.cancel()
+
+    asyncio.run(main())
+    assert w.storage.get(f"{PREFIX}/insights.json")
 
 
 def test_entrypoint_only_admits_rec_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

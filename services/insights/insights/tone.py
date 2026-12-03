@@ -10,6 +10,7 @@ import hashlib
 import importlib
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
@@ -26,7 +27,9 @@ FILES = {
     "model.pt": "60710b5aae1dbe69bdac8920028fb05882d4314fd09031922b4b61ee9e7aadbd",
     "tokens.txt": "654625c18ef0f0583441a3b811c20904f2cf30febb716f32e14810b8e6bb715c",
 }
+LOCK_WAIT_S = 1800.0  # another service's download of the 1.12 GB model.pt; past this, give up
 _lock = threading.Lock()
+_ready = threading.Event()
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tone")
 
 
@@ -37,7 +40,15 @@ def _model_dir() -> str:
     cache = Path(os.environ.get("MODELSCOPE_CACHE", Path.home() / ".cache" / "modelscope"))
     cache.mkdir(parents=True, exist_ok=True)
     with (cache / f".{MODEL_NAME}.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        deadline = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"model download lock held for over {LOCK_WAIT_S:.0f} s") from None
+                time.sleep(1 if LOCK_WAIT_S > 5 else 0.05)
         path = Path(hub.snapshot_download(f"iic/{MODEL_NAME}", revision=REVISION, allow_patterns=list(FILES)))
     for name, sha in FILES.items():
         with (path / name).open("rb") as f:
@@ -58,6 +69,12 @@ def _model() -> Any:
 def _load() -> None:
     with _lock:
         _model()
+    _ready.set()
+
+
+def ready() -> bool:
+    """True once the model has loaded; until then callers can skip tone instead of waiting."""
+    return _ready.is_set()
 
 
 async def warm() -> None:

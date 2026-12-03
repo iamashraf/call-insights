@@ -67,12 +67,12 @@ class Worker:
 
     async def run(self) -> None:
         """One job at a time, so the Mac's GPU is not overloaded."""
-        try:
-            await tone.warm()
-        except Exception:
-            log.exception("tone model warm-up failed")  # each job retries the load
+        # In the background: a stalled download must not hold up jobs (they get tone "unknown").
+        warming = asyncio.create_task(self._warm())
         while True:
             uuid = await self.queue.get()
+            if warming.done() and not tone.ready():
+                warming = asyncio.create_task(self._warm())  # each job retries a failed load
             self._queued.discard(uuid)  # a new POST while processing reruns it
             try:
                 await self.process(uuid)
@@ -80,6 +80,13 @@ class Worker:
                 log.exception("job failed", extra={"call_uuid": uuid})
             finally:
                 self.queue.task_done()
+
+    @staticmethod
+    async def _warm() -> None:
+        try:
+            await tone.warm()
+        except Exception:
+            log.exception("tone model warm-up failed")
 
     async def process(self, uuid: str) -> None:
         try:

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -31,7 +32,10 @@ from pydantic import BaseModel, Field, create_model
 
 from insights_worker import audio
 
+log = logging.getLogger(__name__)
+
 MERGE_GAP_S = 1.0
+MIN_ASR_BYTES = 32000  # 1 s at 16 kHz s16le; some whisper builds return nothing for shorter audio
 MIN_TONE_S = 1.0
 THRESHOLD = 0.25  # sentiment label and trajectory dead band
 MISMATCH_TONES = {"angry", "sad", "disgusted"}
@@ -87,19 +91,33 @@ def utterances(pcm: bytes) -> list[tuple[float, bytes]]:
     return segmenter.feed(pcm) + segmenter.flush()
 
 
-async def _transcribe(speaker: Speaker, pcm: bytes) -> list[_Piece]:
+async def _transcribe(speaker: Speaker, pcm: bytes) -> tuple[list[_Piece], int, int]:
+    """Pieces, utterances sent and utterances that failed twice (those are skipped)."""
     # One whisper request per utterance: on a whole channel whisper invents text in long
     # silences and misplaces segment times.
     pieces: list[_Piece] = []
-    for start, utt in await asyncio.to_thread(utterances, pcm):
-        # Raw text here; redaction runs after merging so numbers split across segments are caught.
-        segments = await clients.transcribe(audio.wav_bytes(utt), redacted=False)
+    utts = await asyncio.to_thread(utterances, pcm)
+    failed = 0
+    for start, utt in utts:
+        wav = audio.wav_bytes(utt.ljust(MIN_ASR_BYTES, b"\0"))
+        for attempt in (1, 2):
+            try:
+                # Raw text; redaction runs after merging so numbers split across segments are caught.
+                segments = await clients.transcribe(wav, redacted=False)
+                break
+            except Exception as e:  # noqa: BLE001 - one bad utterance must not lose the call
+                log.warning("whisper attempt %d failed at %.2f s: %s", attempt, start, type(e).__name__)
+        else:
+            failed += 1
+            continue
+        length = len(utt) / 32000  # segment times past the real audio fall in the padding
         pieces += [
-            _Piece(start + max(s.start, 0), start + max(s.end, s.start, 0), speaker, s.text.strip())
+            _Piece(start + min(max(s.start, 0), length), start + min(max(s.end, s.start, 0), length),
+                   speaker, s.text.strip())
             for s in segments
             if not _NON_SPEECH.fullmatch(s.text)
         ]
-    return pieces
+    return pieces, len(utts), failed
 
 
 def _merge(pieces: list[_Piece]) -> list[_Piece]:
@@ -150,13 +168,21 @@ async def analyze(meta: Metadata, baseline_wav: bytes) -> Insights:
         zip(("caller", "agent"), await asyncio.to_thread(audio.split_stereo, baseline_wav), strict=True)
     )
     pieces: list[_Piece] = []
+    sent = failed = 0
     for speaker, pcm in channels.items():  # one at a time: the Mac's GPU is shared
-        pieces += await _transcribe(speaker, pcm)
+        got, n, bad = await _transcribe(speaker, pcm)
+        pieces, sent, failed = pieces + got, sent + n, failed + bad
+    if sent and failed == sent:
+        raise RuntimeError("every whisper request failed")
     merged = _merge(pieces)
+
+    use_tone = tone.ready()
+    if not use_tone:
+        log.warning("tone model not ready; tones are unknown", extra={"call_uuid": meta.call_uuid})
 
     tones: list[tuple[Tone, float]] = []
     for p in merged:
-        if p.end - p.t >= MIN_TONE_S:
+        if use_tone and p.end - p.t >= MIN_TONE_S:
             clip = audio.clip(channels[p.speaker], p.t, p.end)
             tones.append(await tone.classify_async(clip))
         else:
