@@ -1,0 +1,35 @@
+#!/bin/sh
+# Checks freeswitch/entrypoint.sh with a stub freeswitch binary. Runs in any POSIX
+# container with openssl-free coreutils: sh tests/e2e/test_freeswitch_entrypoint.sh
+set -u
+fail=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fail=1; }
+check() { if eval "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi; }
+
+here=$(cd "$(dirname "$0")/../.." && pwd)
+t=$(mktemp -d)
+export SECRETS_DIR="$t/secrets" RUN_DIR="$t/run" RECORDINGS_DIR="$t/rec" HOST_LAN_IP=192.0.2.10
+export FREESWITCH="$t/fake-freeswitch"
+printf '#!/bin/sh\necho "$@" > "%s/args"\n' "$t" > "$FREESWITCH"; chmod +x "$FREESWITCH"
+mkdir -p "$SECRETS_DIR" "$RECORDINGS_DIR"
+printf 'KEY\n' > "$SECRETS_DIR/tls.key"; printf 'CERT\n' > "$SECRETS_DIR/tls.crt"; printf 'CA\n' > "$SECRETS_DIR/ca.crt"
+
+check "starts" "sh $here/freeswitch/entrypoint.sh"
+check "agent.pem is key then cert" "[ \"\$(cat $RUN_DIR/tls/agent.pem)\" = \"\$(printf 'KEY\nCERT')\" ]"
+check "cafile.pem is the CA" "[ \"\$(cat $RUN_DIR/tls/cafile.pem)\" = CA ]"
+check "agent.pem is private" "[ \"\$(stat -c %a $RUN_DIR/tls/agent.pem)\" = 600 ]"
+check "recordings dir is group rw + setgid" "[ \"\$(stat -c %a $RECORDINGS_DIR)\" = 2770 ]"
+check "runs with the container paths" "grep -q -- '-conf /etc/freeswitch' $t/args && grep -q -- '-recordings $RECORDINGS_DIR' $t/args && grep -q -- '-log $RUN_DIR/log' $t/args"
+check "no realtime or nat probing" "grep -q -- '-nonat' $t/args && grep -q -- '-nort' $t/args"
+
+rm -f "$t/args"
+check "refuses bad HOST_LAN_IP" "! HOST_LAN_IP='1.2.3.4\"/><x' sh $here/freeswitch/entrypoint.sh"
+check "freeswitch not started after refusal" "[ ! -e $t/args ]"
+rm "$SECRETS_DIR/ca.crt"
+check "refuses missing CA (sofia would self-sign)" "! sh $here/freeswitch/entrypoint.sh"
+printf 'CA\n' > "$SECRETS_DIR/ca.crt"; : > "$SECRETS_DIR/tls.key"
+check "refuses empty key" "! sh $here/freeswitch/entrypoint.sh"
+
+rm -rf "$t"
+exit $fail

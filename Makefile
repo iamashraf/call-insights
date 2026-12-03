@@ -1,0 +1,145 @@
+# Call Insights. Every tool runs in a container; nothing is installed on the Mac.
+-include .env
+export
+
+PODMAN ?= podman
+COMPOSE ?= podman compose
+# docker-compose (podman's default provider here) rejects external podman secrets.
+export PODMAN_COMPOSE_PROVIDER ?= podman-compose
+KTEST = $(COMPOSE) -f compose.yaml -f tests/e2e/compose.kamailio.yaml --profile test
+
+# Tool images, pinned by digest.
+UV_IMG       = ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:e887a80d56c5de4f852a9e3af036fb659f5bdf8d630f78bbd946ebcaa56719e0
+NODE_IMG     = docker.io/library/node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6
+GITLEAKS_IMG = docker.io/zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+TRIVY_IMG    = docker.io/aquasec/trivy:0.67.2@sha256:e2b22eac59c02003d8749f5b8d9bd073b62e30fefaef5b7c8371204e0a4b0c08
+HADOLINT_IMG = docker.io/hadolint/hadolint:v2.14.0@sha256:27086352fd5e1907ea2b934eb1023f217c5ae087992eb59fde121dce9c9ff21e
+CADDY_IMG    = docker.io/library/caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+RUFF_VERSION = 0.17.6
+PIP_AUDIT_VERSION = 2.10.1
+
+RUN   = $(PODMAN) run --rm --cap-drop ALL --security-opt no-new-privileges
+SRC   = -v "$(CURDIR):/src:ro,Z" -w /src
+IMAGES = kamailio freeswitch rec-controller tap-receiver insights-worker api scenario-runner ui
+CONTAINERFILES = $(shell git ls-files '*Containerfile')
+# Base images are digest-pinned; distro packages follow the distro's security updates.
+HADOLINT_IGNORE = --ignore DL3008 --ignore DL3018
+
+.PHONY: help up down build pki pki-rotate secrets prompts host-check host-proxy hooks scenario \
+        test test-infra test-py test-ui e2e e2e-kamailio security lint-containers ruff pip-audit \
+        npm-audit gitleaks trivy tls-check check
+
+help:
+	@echo "up down build pki pki-rotate secrets prompts host-check host-proxy hooks"
+	@echo "test (unit) e2e (needs secrets) security check scenario NAME=<id>"
+
+# --- stack ---
+up: pki secrets prompts
+	$(COMPOSE) up -d --build
+
+down:
+	$(COMPOSE) down
+
+build: prompts
+	$(COMPOSE) build
+
+pki:
+	sh pki/dev-ca.sh
+
+pki-rotate:
+	sh pki/dev-ca.sh --rotate
+
+secrets:
+	sh scripts/secrets.sh
+
+prompts:
+	@[ -s freeswitch/sounds/ivr/no_agents.wav ] || sh scripts/render-prompts.sh
+
+scenario:
+	@[ -n "$(NAME)" ] || { echo "usage: make scenario NAME=<id>"; exit 1; }
+	$(COMPOSE) run --rm scenario-runner python -m scenario_runner run "$(NAME)"
+
+host-check:
+	sh scripts/host-check.sh
+
+# TLS + mTLS proxy in front of Ollama and whisper-server. Runs natively (Caddy from host-check).
+host-proxy:
+	cd host-proxy && caddy run --config Caddyfile --adapter caddyfile
+
+hooks:
+	git config core.hooksPath .githooks
+
+# --- tests ---
+test: test-infra test-py test-ui
+
+test-infra:
+	$(PODMAN) build -q -t localhost/call-insights-pki pki >/dev/null
+	$(RUN) --network none $(SRC) localhost/call-insights-pki sh tests/e2e/test_pki.sh
+	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
+	$(RUN) --network none $(SRC) --entrypoint sh localhost/call-insights-kamailio tests/e2e/test_kamailio_provision.sh
+	sh tests/e2e/test_host_check.sh
+	$(RUN) --network none $(SRC) --tmpfs /run/kamailio:mode=1777 -e HOST_LAN_IP=192.0.2.1 -e SECRETS_DIR=/tmp/s \
+	  --entrypoint sh localhost/call-insights-kamailio -c 'mkdir -p /tmp/s && printf pw > /tmp/s/sip_password_1001 && \
+	  sh kamailio/provision.sh && kamailio -c -f /etc/kamailio/kamailio.cfg 2>&1 | grep -q "Config file ok"' && echo "ok   kamailio.cfg parses"
+	HOST_LAN_IP=$${HOST_LAN_IP:-192.0.2.1} $(COMPOSE) config -q
+
+test-py:
+	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv -e UV_PROJECT_ENVIRONMENT=/tmp/venv --tmpfs /tmp:exec $(UV_IMG) \
+	  sh -c 'uv sync --frozen --all-packages && uv run --frozen pytest -q services'
+
+test-ui:
+	$(RUN) -v "$(CURDIR)/ui:/ui:ro,Z" --tmpfs /tmp:exec $(NODE_IMG) \
+	  sh -c 'cp -r /ui /tmp/ui && cd /tmp/ui && npm ci --ignore-scripts && npm test'
+
+e2e: e2e-kamailio
+
+# Kamailio routing, auth and limits, with SIPp and a SIPp stand-in for FreeSWITCH.
+e2e-kamailio:
+	$(KTEST) up -d --build kamailio fake-freeswitch
+	sleep 3
+	$(KTEST) run --rm sipp basic; s1=$$?; \
+	$(KTEST) run --rm sipp brute; s2=$$?; \
+	$(KTEST) run --rm sipp flood; s3=$$?; \
+	$(KTEST) down; [ $$s1 = 0 ] && [ $$s2 = 0 ] && [ $$s3 = 0 ]
+
+# --- security ---
+security: ruff pip-audit npm-audit gitleaks lint-containers trivy tls-check
+
+ruff:
+	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv $(UV_IMG) uvx ruff@$(RUFF_VERSION) check --no-cache --select S services $(wildcard scenarios)
+
+pip-audit:
+	@[ -f uv.lock ] || { echo "pip-audit: uv.lock is missing"; exit 1; }
+	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv $(UV_IMG) sh -c \
+	  'uv export --frozen --all-packages --no-emit-workspace --format requirements-txt -o /tmp/req.txt && \
+	   uvx pip-audit@$(PIP_AUDIT_VERSION) --strict --disable-pip --require-hashes -r /tmp/req.txt'
+
+npm-audit:
+	@[ -f ui/package-lock.json ] || { echo "npm-audit: ui/package-lock.json is missing"; exit 1; }
+	$(RUN) -v "$(CURDIR)/ui:/ui:ro,Z" -w /ui $(NODE_IMG) npm audit --audit-level=high
+
+# Scans all git history (as patches) and the staged tree; secrets/ is never tracked.
+gitleaks:
+	git log -p --all --full-history | $(RUN) -i --network none $(GITLEAKS_IMG) stdin --redact --no-banner
+
+lint-containers:
+	@for f in $(CONTAINERFILES); do echo "hadolint $$f"; \
+	  $(RUN) -i --network none $(HADOLINT_IMG) hadolint $(HADOLINT_IGNORE) - < $$f || exit 1; done
+
+trivy:
+	@d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; for i in $(IMAGES); do img=localhost/call-insights-$$i; \
+	  $(PODMAN) image exists $$img || { echo "trivy: $$img not built (make build)"; exit 1; }; \
+	  $(PODMAN) save -q -o "$$d/img.tar" $$img && \
+	  $(RUN) -v trivy-cache:/root/.cache -v "$$d:/in:ro" $(TRIVY_IMG) image --quiet \
+	    --input /in/img.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 || exit 1; \
+	  rm -f "$$d/img.tar"; done
+
+# Live TLS checks against the running stack (make up first).
+tls-check:
+	$(RUN) --network host --entrypoint sh localhost/call-insights-sipp -c '\
+	  for p in 5061 8443; do \
+	    openssl s_client -connect 127.0.0.1:$$p -tls1_1 </dev/null >/dev/null 2>&1 && { echo "FAIL $$p accepts TLS 1.1"; exit 1; }; \
+	    openssl s_client -connect 127.0.0.1:$$p -tls1_2 </dev/null >/dev/null 2>&1 || { echo "FAIL $$p: no TLS 1.2"; exit 1; }; \
+	    echo "ok   $$p: TLS 1.2+ only"; done'
+
+check: test security

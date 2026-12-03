@@ -1,0 +1,229 @@
+# Call Insights stack. Run through the Makefile (`make up`), which sets
+# PODMAN_COMPOSE_PROVIDER=podman-compose: the docker-compose provider rejects
+# external (podman) secrets. Secret `mode` is a quoted octal string because
+# podman-compose passes it to podman as text.
+# Secrets come from pki/dev-ca.sh and scripts/secrets.sh (podman secrets named call_insights_*).
+name: call-insights
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges]
+  tmpfs: [/tmp]
+  restart: unless-stopped
+
+x-py-env: &py-env
+  DATA_DIR: /data/calls
+  RECORDINGS_DIR: /recordings
+  SCENARIOS_DIR: /scenarios
+  HOST_GATEWAY: ${HOST_GATEWAY:-host.containers.internal}
+  HOST_LAN_IP: ${HOST_LAN_IP:?set HOST_LAN_IP in .env}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+  OLLAMA_URL: https://${HOST_GATEWAY:-host.containers.internal}:9443/ollama
+  WHISPER_URL: https://${HOST_GATEWAY:-host.containers.internal}:9443/whisper
+  API_INTERNAL_URL: https://api:8200
+  JOBS_URL: https://insights-worker:8100/jobs
+  TAP_URL: wss://tap-receiver:9300/tap
+  ESL_HOST: freeswitch
+  ESL_PORT: "8022"
+  RUNNER_URL: https://scenario-runner:8300
+  LIVE_MAX_CALLS: ${LIVE_MAX_CALLS:-2}
+  PII_REDACTION: ${PII_REDACTION:-on}
+
+# Python services all run as 10001:10001 and share calls-data.
+x-py: &py
+  <<: *hardening
+  user: "10001:10001"
+  environment: *py-env
+
+services:
+  kamailio:
+    <<: *hardening
+    build: ./kamailio
+    image: localhost/call-insights-kamailio
+    user: "10003:10003"
+    tmpfs: [/tmp, /run/kamailio]
+    environment:
+      HOST_LAN_IP: ${HOST_LAN_IP:?set HOST_LAN_IP in .env}
+    ports: ["5061:5061/tcp"]
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10003", gid: "10003", mode: "0400"}
+      - {source: call_insights_tls_crt_kamailio, target: tls.crt, uid: "10003", gid: "10003", mode: "0400"}
+      - {source: call_insights_tls_key_kamailio, target: tls.key, uid: "10003", gid: "10003", mode: "0400"}
+      - {source: call_insights_sip_password_1001, target: sip_password_1001, uid: "10003", gid: "10003", mode: "0400"}
+      - {source: call_insights_sip_password_2000, target: sip_password_2000, uid: "10003", gid: "10003", mode: "0400"}
+
+  freeswitch:
+    <<: *hardening
+    build:
+      context: ./freeswitch
+      additional_contexts:
+        audiotap: ${AUDIO_TAP_SRC:-../mod_audio_tap}
+      args:
+        MOD_AUDIO_TAP_REF: ${MOD_AUDIO_TAP_REF:-unset}
+        AUDIO_TAP: ${AUDIO_TAP:-off}
+    image: localhost/call-insights-freeswitch
+    stdin_open: true   # FreeSWITCH runs with -c (console logging); keep stdin open so it never sees EOF
+    # Own UID, shared group 10001 so the Python services can read and move recordings.
+    user: "10002:10001"
+    tmpfs: [/tmp, /run/freeswitch]
+    environment:
+      HOST_LAN_IP: ${HOST_LAN_IP:?set HOST_LAN_IP in .env}
+    ports: ["16384-16484:16384-16484/udp"]
+    volumes:
+      - recordings:/recordings
+      - scenarios-build:/scenarios:ro
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10002", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_crt_freeswitch, target: tls.crt, uid: "10002", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_key_freeswitch, target: tls.key, uid: "10002", gid: "10001", mode: "0400"}
+      - {source: call_insights_esl_password, target: esl_password, uid: "10002", gid: "10001", mode: "0400"}
+      - {source: call_insights_audio_tap_token, target: audio_tap_token, uid: "10002", gid: "10001", mode: "0400"}
+
+  # mTLS front for ESL. Shares FreeSWITCH's network namespace so ESL stays on 127.0.0.1.
+  esl-proxy:
+    <<: *hardening
+    image: docker.io/ghostunnel/ghostunnel:v1.8.4@sha256:ddd258176f941ddd12547cf40beb5d1c98f1b432b838a9d07b5db9a0f630aa0d
+    network_mode: "service:freeswitch"
+    depends_on: [freeswitch]
+    user: "10006:10006"
+    command:
+      - server
+      - --listen=0.0.0.0:8022
+      - --target=127.0.0.1:8021
+      - --cert=/run/secrets/tls.crt
+      - --key=/run/secrets/tls.key
+      - --cacert=/run/secrets/ca.crt
+      - --allow-cn=rec-controller
+      - --allow-cn=scenario-runner
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10006", gid: "10006", mode: "0400"}
+      - {source: call_insights_tls_crt_freeswitch, target: tls.crt, uid: "10006", gid: "10006", mode: "0400"}
+      - {source: call_insights_tls_key_freeswitch, target: tls.key, uid: "10006", gid: "10006", mode: "0400"}
+
+  rec-controller:
+    <<: *py
+    build: {context: ., dockerfile: services/rec_controller/Containerfile}
+    image: localhost/call-insights-rec-controller
+    volumes: [calls-data:/data/calls, recordings:/recordings]
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_crt_rec-controller, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_key_rec-controller, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_esl_password, target: esl_password, uid: "10001", gid: "10001", mode: "0400"}
+
+  tap-receiver:
+    <<: *py
+    build: {context: ., dockerfile: services/tap_receiver/Containerfile}
+    image: localhost/call-insights-tap-receiver
+    volumes: [calls-data:/data/calls]
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_crt_tap-receiver, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_key_tap-receiver, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_audio_tap_token, target: audio_tap_token, uid: "10001", gid: "10001", mode: "0400"}
+
+  insights-worker:
+    <<: *py
+    build: {context: ., dockerfile: services/insights_worker/Containerfile}
+    image: localhost/call-insights-insights-worker
+    volumes: [calls-data:/data/calls, model-cache:/cache]
+    environment:
+      <<: *py-env
+      HF_HOME: /cache/hf
+      MODELSCOPE_CACHE: /cache/modelscope
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_crt_insights-worker, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_key_insights-worker, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
+
+  api:
+    <<: *py
+    build: {context: ., dockerfile: services/api/Containerfile}
+    image: localhost/call-insights-api
+    volumes: [calls-data:/data/calls]
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_crt_api, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_key_api, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_ui_password, target: ui_password, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_session_key, target: session_key, uid: "10001", gid: "10001", mode: "0400"}
+
+  scenario-runner:
+    <<: *py
+    build: {context: ., dockerfile: services/scenario_runner/Containerfile}
+    image: localhost/call-insights-scenario-runner
+    volumes: [scenarios-build:/scenarios]
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_crt_scenario-runner, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_key_scenario-runner, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_esl_password, target: esl_password, uid: "10001", gid: "10001", mode: "0400"}
+
+  # Caddy serving the built UI and proxying /api to api:8000 (verifies the api cert).
+  ui:
+    <<: *hardening
+    build: {context: ., dockerfile: caddy/Containerfile}
+    image: localhost/call-insights-ui
+    user: "10005:10005"
+    environment:
+      XDG_DATA_HOME: /tmp/caddy
+      XDG_CONFIG_HOME: /tmp/caddy
+    ports: ["8443:8443/tcp"]
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10005", gid: "10005", mode: "0400"}
+      - {source: call_insights_tls_crt_ui, target: tls.crt, uid: "10005", gid: "10005", mode: "0400"}
+      - {source: call_insights_tls_key_ui, target: tls.key, uid: "10005", gid: "10005", mode: "0400"}
+
+  sipp:
+    <<: *hardening
+    profiles: [test]
+    build: ./tests/e2e/sipp
+    image: localhost/call-insights-sipp
+    restart: "no"
+    user: "10004:10004"
+    volumes: ["./tests/e2e/sipp:/sipp:ro,Z"]
+    entrypoint: ["sh", "/sipp/run.sh"]
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_tls_crt_freeswitch, target: freeswitch.crt, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_tls_key_freeswitch, target: freeswitch.key, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_tls_crt_api, target: api.crt, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_tls_key_api, target: api.key, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_sip_password_1001, target: sip_password_1001, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_sip_password_2000, target: sip_password_2000, uid: "10004", gid: "10004", mode: "0400"}
+
+volumes:
+  recordings:
+    driver_opts: {o: "uid=10002,gid=10001"}
+  calls-data:
+    driver_opts: {o: "uid=10001,gid=10001"}
+  scenarios-build:
+    driver_opts: {o: "uid=10001,gid=10001"}
+  model-cache:
+    driver_opts: {o: "uid=10001,gid=10001"}
+
+secrets:
+  call_insights_ca_crt: {external: true}
+  call_insights_tls_crt_kamailio: {external: true}
+  call_insights_tls_key_kamailio: {external: true}
+  call_insights_tls_crt_freeswitch: {external: true}
+  call_insights_tls_key_freeswitch: {external: true}
+  call_insights_tls_crt_rec-controller: {external: true}
+  call_insights_tls_key_rec-controller: {external: true}
+  call_insights_tls_crt_tap-receiver: {external: true}
+  call_insights_tls_key_tap-receiver: {external: true}
+  call_insights_tls_crt_insights-worker: {external: true}
+  call_insights_tls_key_insights-worker: {external: true}
+  call_insights_tls_crt_api: {external: true}
+  call_insights_tls_key_api: {external: true}
+  call_insights_tls_crt_scenario-runner: {external: true}
+  call_insights_tls_key_scenario-runner: {external: true}
+  call_insights_tls_crt_ui: {external: true}
+  call_insights_tls_key_ui: {external: true}
+  call_insights_esl_password: {external: true}
+  call_insights_audio_tap_token: {external: true}
+  call_insights_ui_password: {external: true}
+  call_insights_session_key: {external: true}
+  call_insights_sip_password_1001: {external: true}
+  call_insights_sip_password_2000: {external: true}

@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<!-- FreeSWITCH v1.11.4, minimal config. Started with -conf /etc/freeswitch (see entrypoint.sh).
+     Preprocessor commands: src/switch_xml.c preprocess() (env-set, exec-set, set, include).
+     Secrets are read from /run/secrets at load. FreeSWITCH writes the expanded config to its
+     log dir, which is a private tmpfs here (/run/freeswitch/log). -->
+<document type="freeswitch/xml">
+  <!-- env-set takes "var=$ENVNAME" (preprocess_env_set); entrypoint.sh validates HOST_LAN_IP. -->
+  <X-PRE-PROCESS cmd="env-set" data="host_lan_ip=$HOST_LAN_IP"/>
+  <!-- exec-set trims the trailing newline (preprocess_exec_set). -->
+  <X-PRE-PROCESS cmd="exec-set" data="esl_password=cat /run/secrets/esl_password"/>
+  <X-PRE-PROCESS cmd="exec-set" data="audio_tap_token=cat /run/secrets/audio_tap_token"/>
+  <!-- SDES SRTP only. A leg that cannot negotiate it fails (488); it never falls back to RTP. -->
+  <X-PRE-PROCESS cmd="set" data="srtp=mandatory:AES_CM_128_HMAC_SHA1_80"/>
+
+  <section name="configuration" description="Various Configuration">
+    <X-PRE-PROCESS cmd="include" data="autoload_configs/*.xml"/>
+  </section>
+  <section name="dialplan" description="Regex/XML Dialplan">
+    <X-PRE-PROCESS cmd="include" data="dialplan/*.xml"/>
+  </section>
+</document>

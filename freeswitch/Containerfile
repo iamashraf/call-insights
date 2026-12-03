@@ -1,0 +1,49 @@
+# FreeSWITCH v1.11.4 for call-insights, from the base image built by mod_audio_tap's
+# `make base` (stage "freeswitch" of its Containerfile: FreeSWITCH in /usr/local/freeswitch,
+# sofia-sip, spandsp and libwebsockets in /usr/local, with headers and pkg-config).
+# A local image cannot be pinned by registry digest; its tag carries the FreeSWITCH version.
+# mod_audio_tap comes from the build context "audiotap" (a checkout at MOD_AUDIO_TAP_REF).
+# AUDIO_TAP=off skips the module until it builds; FreeSWITCH then logs it as absent.
+ARG BASE=localhost/freeswitch-base:1.11.4
+ARG AUDIO_TAP=on
+
+FROM ${BASE} AS fs
+
+FROM fs AS tap-on
+ARG MOD_AUDIO_TAP_REF
+USER root
+WORKDIR /src
+COPY --from=audiotap . ./
+RUN echo "mod_audio_tap ${MOD_AUDIO_TAP_REF}" \
+ && make && mkdir -p /out/usr/local/freeswitch/mod && make install DESTDIR=/out
+
+FROM fs AS tap-off
+USER root
+RUN mkdir -p /out
+
+FROM tap-${AUDIO_TAP} AS tap
+
+# Runtime: the base's libraries without its compilers. The package list matches the
+# runtime stage in mod_audio_tap's Containerfile.
+FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates libcurl4t64 libedit2 libjpeg62-turbo libminiupnpc18 libnatpmp1t64 libpcre2-8-0 libsndfile1 \
+      libspeex1 libspeexdsp1 libsqlite3-0 libssl3t64 libtiff6 libuuid1 zlib1g \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -g 10001 app \
+ && useradd -u 10002 -g 10001 -M -d /nonexistent -s /usr/sbin/nologin freeswitch
+COPY --from=fs /usr/local/lib/ /usr/local/lib/
+COPY --from=fs /usr/local/freeswitch/bin/ /usr/local/freeswitch/bin/
+COPY --from=fs /usr/local/freeswitch/lib/ /usr/local/freeswitch/lib/
+COPY --from=fs /usr/local/freeswitch/mod/ /usr/local/freeswitch/mod/
+COPY --from=fs /etc/ld.so.conf.d/freeswitch.conf /etc/ld.so.conf.d/
+COPY --from=tap /out/ /
+RUN ldconfig
+COPY conf/ /etc/freeswitch/
+COPY sounds/ /sounds/
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+ENV PATH=/usr/local/freeswitch/bin:$PATH
+# No capabilities are needed: all ports are above 1024 and -nort skips realtime scheduling.
+USER 10002:10001
+EXPOSE 5081 16384-16484/udp
+ENTRYPOINT ["/bin/sh", "/usr/local/bin/entrypoint.sh"]

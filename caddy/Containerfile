@@ -1,0 +1,16 @@
+# The ui image: builds ui/ with npm, serves it with Caddy on 8443 and proxies /api
+# to https://api:8000 (verifying the api cert against the dev CA).
+# Build from the repo root: podman build -f caddy/Containerfile .
+FROM docker.io/library/node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS build
+WORKDIR /ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY ui/ ./
+RUN npm run build
+
+FROM docker.io/library/caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+COPY caddy/Caddyfile /etc/caddy/Caddyfile
+COPY --from=build /ui/dist /srv
+USER 10005:10005
+EXPOSE 8443
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

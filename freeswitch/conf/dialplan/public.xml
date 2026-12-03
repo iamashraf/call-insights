@@ -1,0 +1,60 @@
+<!-- Inbound legs from Kamailio. Only 1000 and 5000 exist; they set call_source and
+     record_path (docs/CONTRACTS.md, FreeSWITCH channel contract) and record in stereo
+     (left = caller, right = IVR/agent). rec-controller starts audio_tap on answer. -->
+<include>
+  <context name="public">
+    <!-- Softphone call: IVR, then the agent (2000) through Kamailio, 20 s to answer. -->
+    <extension name="softphone-1000">
+      <condition field="destination_number" expression="^1000$">
+        <action application="set" data="rtp_secure_media=$${srtp}"/>
+        <action application="set" data="call_source=softphone"/>
+        <action application="set" data="record_path=/recordings/${uuid}.wav"/>
+        <action application="set" data="RECORD_STEREO=true"/>
+        <action application="answer"/>
+        <action application="record_session" data="${record_path}"/>
+        <action application="playback" data="/sounds/ivr/greeting.wav"/>
+        <action application="playback" data="/sounds/ivr/reason.wav"/>
+        <action application="sleep" data="6000"/>
+        <action application="playback" data="/sounds/ivr/connecting.wav"/>
+        <action application="set" data="hangup_after_bridge=true"/>
+        <action application="set" data="continue_on_fail=true"/>
+        <!-- Hold tone while the agent rings (the caller leg is already answered). -->
+        <action application="set" data="transfer_ringback=tone_stream://%(1000,3000,440);loops=-1"/>
+        <action application="bridge" data="{rtp_secure_media=$${srtp},call_timeout=20,ignore_early_media=true}sofia/internal/sip:2000@kamailio:5062;transport=tls"/>
+        <action application="playback" data="/sounds/ivr/no_agents.wav"/>
+        <action application="hangup"/>
+      </condition>
+    </extension>
+
+    <!-- Scenario call: X-Scenario is untrusted input, so it must match a strict id pattern
+         (no dots or slashes) before it becomes part of a path. -->
+    <extension name="scenario-5000">
+      <condition field="destination_number" expression="^5000$"/>
+      <condition field="${sip_h_X-Scenario}" expression="^([a-z0-9][a-z0-9-]{0,63})$">
+        <action application="set" data="rtp_secure_media=$${srtp}"/>
+        <action application="set" data="call_source=scenario:$1"/>
+        <action application="set" data="record_path=/recordings/${uuid}.wav"/>
+        <action application="set" data="RECORD_STEREO=true"/>
+        <action application="answer"/>
+        <action application="record_session" data="${record_path}"/>
+        <action application="playback" data="/scenarios/$1/agent.wav"/>
+        <action application="hangup"/>
+      </condition>
+    </extension>
+
+    <extension name="reject">
+      <condition field="destination_number" expression="^">
+        <action application="respond" data="404"/>
+      </condition>
+    </extension>
+  </context>
+
+  <!-- Nothing should arrive on the generator profile. -->
+  <context name="generator">
+    <extension name="reject">
+      <condition field="destination_number" expression="^">
+        <action application="respond" data="403"/>
+      </condition>
+    </extension>
+  </context>
+</include>

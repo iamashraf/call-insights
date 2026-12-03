@@ -1,0 +1,2 @@
+# setid destination
+1 sip:freeswitch:5081;transport=tls

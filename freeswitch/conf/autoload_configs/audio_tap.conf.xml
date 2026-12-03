@@ -1,0 +1,22 @@
+<!-- mod_audio_tap. rec-controller starts taps (audio_tap <uuid> start default {...});
+     the dialplan does not. The bearer token comes from the audio_tap_token secret
+     (exec-set in freeswitch.xml), so it is never stored in config. -->
+<configuration name="audio_tap.conf" description="mod_audio_tap">
+  <settings>
+    <param name="default-url" value="wss://tap-receiver:9300/tap"/>
+    <param name="allow-insecure" value="false"/>
+    <param name="tls-verify" value="true"/>
+    <param name="tls-ca-file" value="/run/secrets/ca.crt"/>
+    <param name="tls-client-cert" value="/run/secrets/tls.crt"/>
+    <param name="tls-client-key" value="/run/secrets/tls.key"/>
+    <param name="auth-bearer" value="$${audio_tap_token}"/>
+    <param name="connect-timeout-ms" value="3000"/>
+    <param name="ping-interval-s" value="15"/>
+    <param name="ping-timeout-s" value="30"/>
+    <param name="buffer-seconds" value="5"/>
+    <param name="reconnect-min-ms" value="250"/>
+    <param name="reconnect-max-ms" value="4000"/>
+    <param name="max-taps" value="50"/>
+    <param name="max-message-bytes" value="65536"/>
+  </settings>
+</configuration>
