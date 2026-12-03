@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 from insights_worker import audio, pipeline
 
 log = logging.getLogger(__name__)
+FIRST_TONE_WAIT_S = 300.0  # jobs queued at start wait this long for the first model load
 _CALL_KEY = re.compile(rf"(\d{{4}}/\d\d/\d\d/({UUID_RE.pattern}))/metadata\.json")
 ATTEMPTS = 5
 
@@ -69,8 +70,13 @@ class Worker:
         """One job at a time, so the Mac's GPU is not overloaded."""
         # In the background: a stalled download must not hold up jobs (they get tone "unknown").
         warming = asyncio.create_task(self._warm())
+        first = True
         while True:
             uuid = await self.queue.get()
+            if first:  # e.g. calls requeued at startup: give the first load a bounded chance
+                first = False
+                if not (await asyncio.wait({warming}, timeout=FIRST_TONE_WAIT_S))[0]:
+                    log.warning("tone model still loading after %.0f s; tones are unknown", FIRST_TONE_WAIT_S)
             if warming.done() and not tone.ready():
                 warming = asyncio.create_task(self._warm())  # each job retries a failed load
             self._queued.discard(uuid)  # a new POST while processing reruns it

@@ -35,6 +35,8 @@ from insights_worker import audio
 log = logging.getLogger(__name__)
 
 MERGE_GAP_S = 1.0
+MAX_FAILED_IN_A_ROW = 3  # whisper is down or hung: stop instead of timing out on every utterance
+MAX_SKIPPED = 0.10  # share of utterances that may be skipped before the transcript counts as broken
 MIN_ASR_BYTES = 32000  # 1 s at 16 kHz s16le; some whisper builds return nothing for shorter audio
 MIN_TONE_S = 1.0
 THRESHOLD = 0.25  # sentiment label and trajectory dead band
@@ -91,14 +93,25 @@ def utterances(pcm: bytes) -> list[tuple[float, bytes]]:
     return segmenter.feed(pcm) + segmenter.flush()
 
 
-async def _transcribe(speaker: Speaker, pcm: bytes) -> tuple[list[_Piece], int, int]:
-    """Pieces, utterances sent and utterances that failed twice (those are skipped)."""
+@dataclass
+class _Asr:
+    sent: int = 0
+    failed: int = 0
+    in_a_row: int = 0
+    error: Exception | None = None
+
+    def fail(self, why: str) -> RuntimeError:
+        e = self.error
+        return RuntimeError(f"{why}; last error {type(e).__name__}: {e}")
+
+
+async def _transcribe(speaker: Speaker, pcm: bytes, asr: _Asr) -> list[_Piece]:
+    """Pieces of one channel. An utterance that fails twice is skipped and counted in `asr`."""
     # One whisper request per utterance: on a whole channel whisper invents text in long
     # silences and misplaces segment times.
     pieces: list[_Piece] = []
-    utts = await asyncio.to_thread(utterances, pcm)
-    failed = 0
-    for start, utt in utts:
+    for start, utt in await asyncio.to_thread(utterances, pcm):
+        asr.sent += 1
         wav = audio.wav_bytes(utt.ljust(MIN_ASR_BYTES, b"\0"))
         for attempt in (1, 2):
             try:
@@ -107,9 +120,14 @@ async def _transcribe(speaker: Speaker, pcm: bytes) -> tuple[list[_Piece], int, 
                 break
             except Exception as e:  # noqa: BLE001 - one bad utterance must not lose the call
                 log.warning("whisper attempt %d failed at %.2f s: %s", attempt, start, type(e).__name__)
+                asr.error = e
         else:
-            failed += 1
+            asr.failed += 1
+            asr.in_a_row += 1
+            if asr.in_a_row >= MAX_FAILED_IN_A_ROW:
+                raise asr.fail(f"{asr.in_a_row} utterances in a row failed transcription") from asr.error
             continue
+        asr.in_a_row = 0
         length = len(utt) / 32000  # segment times past the real audio fall in the padding
         pieces += [
             _Piece(start + min(max(s.start, 0), length), start + min(max(s.end, s.start, 0), length),
@@ -117,7 +135,7 @@ async def _transcribe(speaker: Speaker, pcm: bytes) -> tuple[list[_Piece], int, 
             for s in segments
             if not _NON_SPEECH.fullmatch(s.text)
         ]
-    return pieces, len(utts), failed
+    return pieces
 
 
 def _merge(pieces: list[_Piece]) -> list[_Piece]:
@@ -168,12 +186,12 @@ async def analyze(meta: Metadata, baseline_wav: bytes) -> Insights:
         zip(("caller", "agent"), await asyncio.to_thread(audio.split_stereo, baseline_wav), strict=True)
     )
     pieces: list[_Piece] = []
-    sent = failed = 0
+    asr = _Asr()
     for speaker, pcm in channels.items():  # one at a time: the Mac's GPU is shared
-        got, n, bad = await _transcribe(speaker, pcm)
-        pieces, sent, failed = pieces + got, sent + n, failed + bad
-    if sent and failed == sent:
-        raise RuntimeError("every whisper request failed")
+        pieces += await _transcribe(speaker, pcm, asr)
+    # A transcript with gaps is not published as complete.
+    if asr.failed > MAX_SKIPPED * asr.sent:
+        raise asr.fail(f"{asr.failed} of {asr.sent} utterances failed transcription") from asr.error
     merged = _merge(pieces)
 
     use_tone = tone.ready()

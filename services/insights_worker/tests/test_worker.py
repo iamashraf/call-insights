@@ -17,6 +17,7 @@ from insights.clients import Segment
 from insights.schemas import Insights
 from insights.storage import LocalStorage
 from insights_worker import __main__, audio, pipeline
+from insights_worker import app as app_module
 from insights_worker.app import Worker, create_app
 from pydantic import BaseModel
 
@@ -95,7 +96,7 @@ class Fakes:
         async def chat_json(messages: list[dict[str, str]], schema: type[BaseModel]) -> BaseModel:
             self.prompts.append(messages)
             n = len(schema.model_fields["turn_sentiment"].annotation.model_fields)  # type: ignore[union-attr]
-            scores = [0.0, -0.8, 0.0, -0.2, 0.7][:n]
+            scores = ([0.0, -0.8, 0.0, -0.2, 0.7] + [0.0] * n)[:n]
             return schema.model_validate(
                 {
                     "summary": "Caller was charged twice. The agent refunded it.",
@@ -189,33 +190,59 @@ def test_each_utterance_is_transcribed_alone_at_its_offset(
     ]
 
 
-def test_failed_whisper_request_is_retried_once_then_skipped(
-    fakes: Fakes, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _whisper(monkeypatch: pytest.MonkeyPatch, fail: set[int], n: int = 10) -> list[int]:
+    """n one-second utterances per channel at 0, 3, 6 ... s; those with an index in `fail` always fail."""
     calls: list[int] = []
 
     async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
         with wave.open(io.BytesIO(wav)) as w:
-            n = w.getnframes()
-        calls.append(n)
-        if n == 32000:  # the 2 s utterance always fails
+            index = int(np.frombuffer(w.readframes(1), np.int16)[0])  # the samples carry the index
+        calls.append(index)
+        if index in fail:
             raise httpx.ConnectError("whisper down")
         return [Segment(start=0, end=1, text="ok")]
 
+    def utterances(pcm: bytes) -> list[tuple[float, bytes]]:
+        return [(3.0 * i, np.full(16000, i, np.int16).tobytes()) for i in range(n)]
+
     monkeypatch.setattr(clients, "transcribe", transcribe)
-    monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(1.0, pcm[:64000]), (5.0, pcm[:32000])])
+    monkeypatch.setattr(pipeline, "utterances", utterances)
+    return calls
+
+
+def test_failed_whisper_request_is_retried_once_then_skipped(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _whisper(monkeypatch, fail={2})  # 2 of 20 utterances: 10%, still published
     out = _analyze()
-    assert calls.count(32000) == 4  # two channels, two attempts each
-    assert sorted((t.t, t.speaker) for t in out.turns) == [(5.0, "agent"), (5.0, "caller")]
+    assert calls.count(2) == 4  # two channels, two attempts each
+    assert sorted({t.t for t in out.turns}) == [0.0, 3.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0]
 
 
-def test_job_fails_when_every_whisper_request_fails(fakes: Fakes, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
-        raise httpx.ConnectError("whisper down")
-
-    monkeypatch.setattr(clients, "transcribe", transcribe)
-    with pytest.raises(RuntimeError, match="whisper"):
+def test_job_fails_when_over_10_percent_of_utterances_are_skipped(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _whisper(monkeypatch, fail={2, 5})  # 4 of 20, never 3 in a row
+    with pytest.raises(RuntimeError, match="4 of 20") as e:
         _analyze()
+    assert isinstance(e.value.__cause__, httpx.ConnectError)
+
+
+def test_job_aborts_after_3_failed_utterances_in_a_row(fakes: Fakes, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _whisper(monkeypatch, fail=set(range(10)))  # whisper is down
+    with pytest.raises(RuntimeError, match="ConnectError") as e:
+        _analyze()
+    assert calls == [0, 0, 1, 1, 2, 2]  # stops, does not wait through all 20
+    assert isinstance(e.value.__cause__, httpx.ConnectError)
+
+
+def test_job_fails_with_the_cause_when_every_request_fails(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _whisper(monkeypatch, fail={0}, n=1)
+    with pytest.raises(RuntimeError, match="ConnectError") as e:
+        _analyze()
+    assert isinstance(e.value.__cause__, httpx.ConnectError)
 
 
 def test_short_utterance_is_padded_to_1s_and_end_clamped(
@@ -431,6 +458,7 @@ def test_jobs_run_while_the_tone_model_is_stuck(
         await asyncio.to_thread(release.wait)
 
     monkeypatch.setattr(tone, "warm", stuck)
+    monkeypatch.setattr(app_module, "FIRST_TONE_WAIT_S", 0.1)
     monkeypatch.setattr(tone, "ready", lambda: False)
     api = Api()
     w = _worker(tmp_path, api)
@@ -447,6 +475,32 @@ def test_jobs_run_while_the_tone_model_is_stuck(
 
     asyncio.run(main())
     assert w.storage.get(f"{PREFIX}/insights.json")
+
+
+def test_first_job_waits_for_the_first_tone_load(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loaded = threading.Event()
+    used: list[bool] = []
+
+    async def slow() -> None:
+        await asyncio.sleep(0.3)
+        loaded.set()
+
+    monkeypatch.setattr(tone, "warm", slow)
+    monkeypatch.setattr(tone, "ready", loaded.is_set)
+    monkeypatch.setattr(tone, "classify", lambda pcm: (used.append(True), ("angry", 0.9))[1])
+    w = _worker(tmp_path, Api())
+    _seed(w)
+
+    async def main() -> None:
+        w.submit(UUID)  # requeued at startup, before the model has loaded
+        runner = asyncio.create_task(w.run())
+        await asyncio.wait_for(w.queue.join(), 5)
+        runner.cancel()
+
+    asyncio.run(main())
+    assert used  # it waited and used the model instead of settling for "unknown"
 
 
 def test_entrypoint_only_admits_rec_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
