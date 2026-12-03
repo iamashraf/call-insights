@@ -63,7 +63,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
             return
         if self.headers.get("upgrade", "").lower() == "websocket":
             key = self.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-            accept = base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()
+            accept = base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()  # noqa: S324 (RFC 6455)
             self.send_response(101)
             self.send_header("Upgrade", "websocket")
             self.send_header("Connection", "Upgrade")
@@ -116,7 +116,9 @@ def serve(port: int, tls: ssl.SSLContext | None = None, host: str = "127.0.0.1")
 # --- client --------------------------------------------------------------------------------
 
 
-def ctx(cert: str | None, *, version: ssl.TLSVersion | None = None, ciphers: str | None = None) -> ssl.SSLContext:
+def ctx(
+    cert: str | None, *, version: ssl.TLSVersion | None = None, ciphers: str | None = None
+) -> ssl.SSLContext:
     c = ssl.create_default_context(cafile="/c/ca.crt")
     c.check_hostname = False  # the CA is what is being tested, not the name
     if version:
@@ -154,12 +156,22 @@ def request(addr, cert, method, path, body=None, headers=None, timeout=10, **tls
 
 def tls_checks(addr, cert) -> None:
     port = addr[1]
-    s, _, b = request(addr, cert, "GET", "/", headers=SECRET, version=ssl.TLSVersion.TLSv1_1, ciphers="DEFAULT:@SECLEVEL=0")
+    s, _, b = request(
+        addr, cert, "GET", "/", headers=SECRET, version=ssl.TLSVersion.TLSv1_1, ciphers="DEFAULT:@SECLEVEL=0"
+    )
     check(f"{port}: TLS 1.1 refused", s is None, s)
     for v in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
         s, _, b = request(addr, cert, "GET", "/", headers=SECRET, version=v)
         check(f"{port}: {v.name} accepted", s is not None, b)
-    s, _, b = request(addr, cert, "GET", "/", headers=SECRET, version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-SHA")
+    s, _, b = request(
+        addr,
+        cert,
+        "GET",
+        "/",
+        headers=SECRET,
+        version=ssl.TLSVersion.TLSv1_2,
+        ciphers="ECDHE-ECDSA-AES128-SHA",
+    )
     check(f"{port}: TLS 1.2 CBC cipher refused", s is None, s)
 
 
@@ -173,7 +185,11 @@ def streams(addr, cert, path, method="GET") -> None:
     rest = r.read()
     t2 = time.monotonic() - t0
     conn.close()
-    check(f"{path} streams (first chunk before the 2s pause)", first == b"one" and t1 < 1.5 <= t2, (first, rest, t1, t2))
+    check(
+        f"{path} streams (first chunk before the 2s pause)",
+        first == b"one" and t1 < 1.5 <= t2,
+        (first, rest, t1, t2),
+    )
 
 
 def unbuffered(addr, cert, path) -> None:
@@ -189,7 +205,11 @@ def unbuffered(addr, cert, path) -> None:
     r = conn.getresponse()
     e = json.loads(r.read()) if r.status == 200 else {}
     conn.close()
-    check(f"{path}: request body streamed to the upstream, not buffered", e.get("t0", done) < done - 1, (r.status, e))
+    check(
+        f"{path}: request body streamed to the upstream, not buffered",
+        e.get("t0", done) < done - 1,
+        (r.status, e),
+    )
 
 
 def run_parallel(*fns) -> None:
@@ -237,18 +257,32 @@ def host() -> None:
     hp = ("127.0.0.1", 9443, "host.containers.internal")
 
     def slow() -> None:
-        s, _, b = request(hp, "insights-worker", "POST", "/ollama/api/chat?mode=slow", b"{}", timeout=SLOW + 30)
+        s, _, b = request(
+            hp, "insights-worker", "POST", "/ollama/api/chat?mode=slow", b"{}", timeout=SLOW + 30
+        )
         check(f"a {SLOW}s upstream reply is not cut off", s == 200, (s, b))
 
     def fast() -> None:
         for cn in ("tap-receiver", "insights-worker"):
             for method, path, upstream in CALLS:
-                s, _, b = request(hp, cn, method, f"{path}?m={MARKER}", b"{}", {"X-Forwarded-For": "6.6.6.6", **ACCESS})
+                s, _, b = request(
+                    hp, cn, method, f"{path}?m={MARKER}", b"{}", {"X-Forwarded-For": "6.6.6.6", **ACCESS}
+                )
                 e = json.loads(b) if s == 200 else {}
-                check(f"{cn} {method} {path} reaches {upstream}", e.get("path") == f"{upstream}?m={MARKER}", (s, b))
-                check(f"{cn} {method} {path}: client X-Forwarded-For is replaced", e.get("xff") == ["127.0.0.1"], e.get("xff"))
+                check(
+                    f"{cn} {method} {path} reaches {upstream}",
+                    e.get("path") == f"{upstream}?m={MARKER}",
+                    (s, b),
+                )
+                check(
+                    f"{cn} {method} {path}: client X-Forwarded-For is replaced",
+                    e.get("xff") == ["127.0.0.1"],
+                    e.get("xff"),
+                )
         audio = b"\0" * (5 << 20)
-        s, _, b = request(hp, "insights-worker", "POST", "/whisper/inference", audio + MARKER.encode(), SECRET)
+        s, _, b = request(
+            hp, "insights-worker", "POST", "/whisper/inference", audio + MARKER.encode(), SECRET
+        )
         e = json.loads(b) if s == 200 else {}
         check("a 5 MB whisper upload passes", e.get("len") == len(audio) + len(MARKER), (s, b[:200]))
         for cn in ("tap-receiver", "insights-worker"):
@@ -283,7 +317,7 @@ def no_version(h) -> bool:
 def stub_api() -> None:
     tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     tls.load_cert_chain(f"/c/{sys.argv[2]}.crt", f"/c/{sys.argv[2]}.key")
-    serve(8000, tls, "0.0.0.0")
+    serve(8000, tls, "0.0.0.0")  # noqa: S104 (stub on a test-only network)
     threading.Event().wait()
 
 
@@ -295,7 +329,8 @@ def ui() -> None:
         sock = ctx(None).wrap_socket(raw)
         sock.sendall(
             b"GET /api/live HTTP/1.1\r\nHost: ui:8443\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-            b"Origin: https://ui:8443\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            b"Origin: https://ui:8443\r\nSec-WebSocket-Version: 13\r\n"
+            b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
         )
         data = b""
         while b"\r\n\r\n" not in data:
@@ -316,24 +351,58 @@ def ui() -> None:
             check(f"{path} serves index.html", s == 200 and b"ui-test-index" in b, (s, b[:80]))
             if s == 200:
                 check(f"{path} has the security headers", all(h.get(x) for x in HEADERS), dict(h))
-                check(f"{path} CSP is the app policy", "script-src 'self'" in (h.get("content-security-policy") or ""), h.get("content-security-policy"))
+                check(
+                    f"{path} CSP is the app policy",
+                    "script-src 'self'" in (h.get("content-security-policy") or ""),
+                    h.get("content-security-policy"),
+                )
                 check(f"{path} Server header has no version", no_version(h), h.get("server"))
-        s, h, b = request(up, None, "POST", f"/api/x?limit=5&m={MARKER}", MARKER.encode(), {"X-Forwarded-For": "6.6.6.6", "Origin": "https://ui:8443", **ACCESS})
+        s, h, b = request(
+            up,
+            None,
+            "POST",
+            f"/api/x?limit=5&m={MARKER}",
+            MARKER.encode(),
+            {"X-Forwarded-For": "6.6.6.6", "Origin": "https://ui:8443", **ACCESS},
+        )
         e = json.loads(b) if s == 200 else {}
-        check("/api/ is proxied with the path kept", e.get("path") == f"/api/x?limit=5&m={MARKER}", (s, b[:200]))
+        check(
+            "/api/ is proxied with the path kept", e.get("path") == f"/api/x?limit=5&m={MARKER}", (s, b[:200])
+        )
         xff = e.get("xff") or ["?"]
-        check("client X-Forwarded-For is replaced by the client address", len(xff) == 1 and "6.6.6.6" not in xff[0], xff)
-        check("X-Forwarded-Proto https and Origin passed", (e.get("xfp"), e.get("origin")) == ("https", "https://ui:8443"), e)
+        check(
+            "client X-Forwarded-For is replaced by the client address",
+            len(xff) == 1 and "6.6.6.6" not in xff[0],
+            xff,
+        )
+        check(
+            "X-Forwarded-Proto https and Origin passed",
+            (e.get("xfp"), e.get("origin")) == ("https", "https://ui:8443"),
+            e,
+        )
         if s == 200:
-            check("api responses get no ui CSP", h.get("content-security-policy") is None, h.get("content-security-policy"))
-            check("upstream Server header is not passed", "Python" not in (h.get("server") or ""), h.get("server"))
+            check(
+                "api responses get no ui CSP",
+                h.get("content-security-policy") is None,
+                h.get("content-security-policy"),
+            )
+            check(
+                "upstream Server header is not passed",
+                "Python" not in (h.get("server") or ""),
+                h.get("server"),
+            )
         streams(up, None, "/api/calls/x/stream")
         unbuffered(up, None, "/api/upload")
         s, h, b = request(up, None, "POST", "/api/boom", MARKER.encode(), SECRET)
         check("api failure: 502", s == 502, s)
         if s == 502:
             check("502 has the security headers", all(h.get(x) for x in HEADERS), dict(h))
-            check("502 has the error CSP and no-store", "default-src 'none'" in (h.get("content-security-policy") or "") and h.get("cache-control") == "no-store", dict(h))
+            check(
+                "502 has the error CSP and no-store",
+                "default-src 'none'" in (h.get("content-security-policy") or "")
+                and h.get("cache-control") == "no-store",
+                dict(h),
+            )
             check("502 Server header has no version", no_version(h), h.get("server"))
         tls_checks(up, None)
 
@@ -351,5 +420,7 @@ def ui_recreated() -> None:
 
 
 if __name__ == "__main__":
-    {"host": host, "stub-api": stub_api, "ui": ui, "ui-wrong-ca": ui_wrong_ca, "ui-recreated": ui_recreated}[sys.argv[1]]()
+    {"host": host, "stub-api": stub_api, "ui": ui, "ui-wrong-ca": ui_wrong_ca, "ui-recreated": ui_recreated}[
+        sys.argv[1]
+    ]()
     sys.exit(1 if failed else 0)
