@@ -19,6 +19,7 @@ def iso(value: datetime) -> str:
 Time = Annotated[datetime, AfterValidator(_utc)]
 Uuid = Annotated[str, Field(pattern=UUID_PATTERN)]
 Short = Annotated[str, Field(max_length=200)]
+Party = Annotated[str, Field(max_length=256)]  # rec-controller truncates caller and callee here
 Text = Annotated[str, Field(max_length=8000)]
 Seconds = Annotated[float, Field(ge=0, le=86400)]
 Score = Annotated[float, Field(ge=-1, le=1)]
@@ -32,8 +33,8 @@ class In(BaseModel):
 
 class CallStarted(In):
     source: Short
-    caller: Short
-    callee: Short
+    caller: Party
+    callee: Party
     started_at: Time
 
 
@@ -134,8 +135,8 @@ class Metadata(In):
     """The part of metadata.json the api needs."""
 
     source: Short
-    caller: Short
-    callee: Short
+    caller: Party
+    callee: Party
     started_at: Time
     duration_s: Seconds
 
