@@ -153,7 +153,11 @@ def add_public_routes(app: FastAPI, state: State) -> None:
     @app.websocket("/api/live")
     async def live(ws: WebSocket) -> None:
         token = ws.cookies.get(COOKIE, "")
-        if ws.headers.get("origin") not in deps.allowed_origins or not auth.check(token) or hub.full():
+        if (
+            ws.headers.get("origin") not in deps.allowed_origins
+            or not auth.check(token, touch=False)
+            or hub.full()
+        ):
             await ws.close(1008)
             return
         with hub.subscribe(token) as queue:

@@ -56,6 +56,16 @@ def test_an_open_socket_does_not_extend_the_session(one_loop: Any) -> None:
         assert env.public.get("/api/calls").status_code == 401
 
 
+def test_reconnecting_a_socket_does_not_extend_the_session(one_loop: Any) -> None:
+    env = one_loop
+    env.login()
+    env.clock.now += 10 * 60
+    with live(env):
+        pass
+    env.clock.now += 6 * 60
+    assert env.public.get("/api/calls").status_code == 401
+
+
 @pytest.mark.parametrize("action", ["logout", "login"])
 def test_ending_a_session_closes_its_socket_at_once(
     one_loop: Any, monkeypatch: pytest.MonkeyPatch, action: str
