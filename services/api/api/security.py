@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import secrets
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -15,7 +16,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 COOKIE = "__Host-session"
 IDLE_S = 15 * 60
 ABSOLUTE_S = 12 * 3600
-ATTEMPTS, WINDOW_S = 5, 60
+# Per client address, and for everyone together: addresses can be made up by whoever reaches the port.
+ATTEMPTS, GLOBAL_ATTEMPTS, WINDOW_S = 5, 30, 60
 MAX_BODY = 64 * 1024
 
 Clock = Callable[[], float]
@@ -35,17 +37,16 @@ class Auth:
         self.key = session_key
         self.clock = clock
         self.sessions: dict[str, _Session] = {}
-        self.attempts: dict[str, list[float]] = {}
+        # (time, client), oldest first; never longer than GLOBAL_ATTEMPTS.
+        self.attempts: deque[tuple[float, str]] = deque()
 
     def allow_attempt(self, client: str) -> bool:
         now = self.clock()
-        self.attempts = {
-            k: recent for k, v in self.attempts.items() if (recent := [t for t in v if now - t < WINDOW_S])
-        }
-        tries = self.attempts.setdefault(client, [])
-        if len(tries) >= ATTEMPTS:
+        while self.attempts and now - self.attempts[0][0] >= WINDOW_S:
+            self.attempts.popleft()
+        if len(self.attempts) >= GLOBAL_ATTEMPTS or sum(c == client for _, c in self.attempts) >= ATTEMPTS:
             return False
-        tries.append(now)
+        self.attempts.append((now, client))
         return True
 
     def verify(self, password: str) -> bool:
@@ -55,7 +56,7 @@ class Auth:
             return False
 
     def create(self, client: str) -> str:
-        self.attempts.pop(client, None)
+        self.attempts = deque(a for a in self.attempts if a[1] != client)
         now = self.clock()
         self.sessions = {k: v for k, v in self.sessions.items() if self._alive(v, now)}
         token = secrets.token_urlsafe(32)

@@ -51,11 +51,12 @@ export function fakeApi(routes: Record<string, unknown>): Request[] {
     });
     const key = `${method} ${url}`;
     const route = key in routes ? routes[key] : [404, { detail: "not found" }];
-    const [status, body]: unknown[] =
-      Array.isArray(route) && typeof route[0] === "number" ? (route as unknown[]) : [200, route];
-    return Promise.resolve(
-      new Response(status === 204 ? null : JSON.stringify(body), { status: status as number }),
-    );
+    // A route may be a promise, to answer requests out of order.
+    return Promise.resolve(route).then((answer: unknown) => {
+      const [status, body]: unknown[] =
+        Array.isArray(answer) && typeof answer[0] === "number" ? (answer as unknown[]) : [200, answer];
+      return new Response(status === 204 ? null : JSON.stringify(body), { status: status as number });
+    });
   });
   return seen;
 }

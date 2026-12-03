@@ -1,6 +1,8 @@
 import json
 from typing import Any
 
+import pytest
+
 
 def detail(env: Any) -> Any:
     r = env.public.get(f"/api/calls/{env.UUID}")
@@ -113,6 +115,47 @@ def test_hostile_internal_input_is_rejected(env: Any) -> None:
     assert env.put(overall_sentiment=7) == 422
 
 
+def test_redelivered_utterance_keeps_its_scores(env: Any) -> None:
+    env.login()
+    env.start()
+    scored = {"turn_id": 1, "sentiment": -0.5, "label": "negative", "tone": "angry", "tone_conf": 0.8}
+    assert utterance(env) == 204
+    assert env.event("turn_scored", scored) == 204
+    assert utterance(env) == 204
+    assert detail(env)["live_turns"][0]["sentiment"] == -0.5
+    # The same id with other words is another turn: the old scores do not belong to it.
+    assert utterance(env, text="something else") == 204
+    assert detail(env)["live_turns"][0]["sentiment"] is None
+
+
+@pytest.mark.parametrize("peer", ["rec-controller", "tap-receiver", "insights-worker", "stranger"])
+def test_each_internal_client_may_send_only_its_own(env: Any, peer: str) -> None:
+    env.login()
+    data: dict[str, dict[str, object]] = {
+        "call_started": {"source": "softphone", "caller": "1", "callee": "2",
+                         "started_at": "2026-12-02T10:00:00Z"},
+        "call_ended": {"ended_at": "2026-12-02T10:01:00Z", "duration_s": 60},
+        "utterance": {"turn_id": 1, "speaker": "caller", "t": 0, "end": 1, "text": "x"},
+        "turn_scored": {"turn_id": 1, "sentiment": 0, "label": "n", "tone": "n", "tone_conf": 1},
+        "summary_updated": {"summary": "x"},
+        "insights_ready": {},
+        "insights_failed": {"reason": "x"},
+    }  # fmt: skip
+    allowed = {
+        "rec-controller": {"call_started", "call_ended"},
+        "tap-receiver": {"utterance", "turn_scored", "summary_updated"},
+        "insights-worker": {"insights_ready", "insights_failed"},
+    }.get(peer, set())
+    for type_, body in data.items():
+        assert env.event(type_, body, peer=peer) == (204 if type_ in allowed else 403), type_
+    assert env.put(peer=peer) == (204 if peer == "insights-worker" else 403)
+
+
+def test_internal_requests_without_a_verified_name_are_refused(env: Any) -> None:
+    body = {"type": "insights_ready", "call_uuid": env.UUID, "at": "2026-12-02T10:00:00Z", "data": {}}
+    assert env.internal.post("/internal/events", json=body).status_code == 403
+
+
 def test_unknown_or_malformed_uuid(env: Any) -> None:
     env.login()
     assert env.public.get(f"/api/calls/{env.UUID}").status_code == 404
@@ -137,12 +180,16 @@ def test_audio_streams_with_ranges(env: Any) -> None:
     assert env.public.get(url, headers={"Range": "bytes=500-"}).status_code == 416
 
 
-def test_audio_falls_back_to_tap_file(env: Any) -> None:
+@pytest.mark.parametrize("finish", ["insights_ready", "insights_failed"])
+def test_audio_falls_back_to_tap_file_only_once_processing_is_over(env: Any, finish: str) -> None:
     env.login()
     env.start()
     env.end()
     env.storage.write(f"{env.PREFIX}/tap-stereo.wav", b"tap")
-    assert env.public.get(f"/api/calls/{env.UUID}/audio").content == b"tap"
+    url = f"/api/calls/{env.UUID}/audio"
+    assert env.public.get(url).status_code == 404  # the tap file may still be being written
+    env.event(finish, {} if finish == "insights_ready" else {"reason": "x"})
+    assert env.public.get(url).content == b"tap"
 
 
 def test_scenarios_listing_and_unknown_run(env: Any) -> None:

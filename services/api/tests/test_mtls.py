@@ -15,12 +15,17 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from uvicorn import Server
 
 
 def issue(
-    directory: Path, name: str, ca: tuple[x509.Certificate, ec.EllipticCurvePrivateKey] | None
+    directory: Path,
+    name: str,
+    ca: tuple[x509.Certificate, ec.EllipticCurvePrivateKey] | None,
+    *,
+    dns: str | None = None,
+    filename: str | None = None,
 ) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
@@ -42,7 +47,8 @@ def issue(
     )
     if ca:
         builder = builder.add_extension(
-            x509.SubjectAlternativeName([x509.DNSName(name), x509.DNSName("localhost")]), critical=False
+            x509.SubjectAlternativeName([x509.DNSName(dns or name), x509.DNSName("localhost")]),
+            critical=False,
         ).add_extension(
             x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH]),
             critical=False,
@@ -52,8 +58,8 @@ def issue(
             x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True
         )
     cert = builder.sign(signer, hashes.SHA256())
-    (directory / f"{name}.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    (directory / f"{name}.key").write_bytes(
+    (directory / f"{filename or name}.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (directory / f"{filename or name}.key").write_bytes(
         key.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
@@ -69,6 +75,8 @@ def pki(tmp_path_factory: pytest.TempPathFactory) -> Path:
     ca = issue(d, "ca", None)
     for name in ("api", "rec-controller", "tap-receiver", "insights-worker", "freeswitch"):
         issue(d, name, ca)
+    issue(d, "rec-controller", ca, dns="freeswitch", filename="cn-only")
+    issue(d, "freeswitch", ca, dns="rec-controller", filename="san-only")
     other = issue(d, "otherca", None)
     stranger = d / "stranger"
     stranger.mkdir()
@@ -85,6 +93,10 @@ def port(pki: Path) -> Iterator[int]:
     def ping() -> int:
         hits.append(1)
         return len(hits)
+
+    @app.get("/whoami")
+    def whoami(request: Request) -> str:
+        return str(request.scope.get("client_name"))
 
     config = internal_config(
         app,
@@ -120,7 +132,9 @@ def test_listed_clients_are_served(pki: Path, port: int, name: str) -> None:
     assert get(pki, port, pki / name) >= 1
 
 
-@pytest.mark.parametrize("cert", ["freeswitch", "api", "stranger/rec-controller", None])
+@pytest.mark.parametrize(
+    "cert", ["freeswitch", "api", "cn-only", "san-only", "stranger/rec-controller", None]
+)
 def test_everyone_else_is_refused(pki: Path, port: int, cert: str | None) -> None:
     with pytest.raises((httpx.TransportError, ssl.SSLError, OSError)):
         get(pki, port, pki / cert if cert else None)
@@ -139,3 +153,10 @@ def test_refused_client_request_never_reaches_the_app(pki: Path, port: int) -> N
                 except OSError:
                     pass
     assert get(pki, port, pki / "rec-controller") == before + 1
+
+
+def test_the_app_is_told_the_verified_client_name(pki: Path, port: int) -> None:
+    ctx = ssl.create_default_context(cafile=str(pki / "ca.crt"))
+    ctx.load_cert_chain(pki / "tap-receiver.crt", pki / "tap-receiver.key")
+    with httpx.Client(verify=ctx, timeout=3) as client:
+        assert client.get(f"https://localhost:{port}/whoami").json() == "tap-receiver"

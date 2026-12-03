@@ -104,7 +104,8 @@ export default function CallView({ detail }: { detail: CallDetail }) {
       {!running && (
         <section className={styles.card} aria-labelledby="recording">
           <h2 id="recording">Recording</h2>
-          <audio ref={audio} controls preload="metadata" src={api.audioUrl(call.uuid)} aria-label="Call recording">
+          {/* A recording that was not there yet is only asked for again by a new element. */}
+          <audio key={call.status} ref={audio} controls preload="metadata" src={api.audioUrl(call.uuid)} aria-label="Call recording">
             Your browser cannot play audio.
           </audio>
         </section>

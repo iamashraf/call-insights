@@ -3,8 +3,9 @@
 import asyncio
 import hmac
 import logging
-from typing import Annotated
+from typing import Annotated, Any
 
+import anyio
 import yaml
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Path, Query, Request, Response, WebSocket
 from fastapi.responses import FileResponse
@@ -37,7 +38,10 @@ def add_public_routes(app: FastAPI, state: State) -> None:
 
     def require_session(request: Request) -> str:
         token = request.cookies.get(COOKIE, "")
-        if not auth.check(token):
+        # What the page asks for by itself must not keep an unattended session alive. The audio element
+        # cannot send headers and loads whenever a page is shown, so it never counts.
+        touch = "x-auto-request" not in request.headers and not request.url.path.endswith("/audio")
+        if not auth.check(token, touch=touch):
             raise HTTPException(401, "login required")
         if request.method not in SAFE_METHODS:
             same_origin(request)
@@ -49,6 +53,10 @@ def add_public_routes(app: FastAPI, state: State) -> None:
     Session = Annotated[str, Depends(require_session)]
     api = APIRouter(prefix="/api", dependencies=[Depends(require_session)])
 
+    def end_session(token: str) -> None:
+        auth.revoke(token)
+        hub.kick(token)
+
     @app.post("/api/auth/login", dependencies=[Depends(same_origin)])
     async def login(body: m.Login, request: Request, response: Response) -> dict[str, str]:
         # The ui proxy appends the browser's address; earlier entries are client-controlled.
@@ -59,6 +67,7 @@ def add_public_routes(app: FastAPI, state: State) -> None:
         if not await asyncio.to_thread(auth.verify, body.password):
             log.warning("login failed")
             raise HTTPException(401, "wrong password")
+        end_session(request.cookies.get(COOKIE, ""))
         token = auth.create(client)
         response.set_cookie(COOKIE, token, path="/", secure=True, httponly=True, samesite="strict")
         return {"csrf_token": auth.csrf(token)}
@@ -69,7 +78,7 @@ def add_public_routes(app: FastAPI, state: State) -> None:
 
     @api.post("/auth/logout", status_code=204)
     async def logout(token: Session, response: Response) -> None:
-        auth.revoke(token)
+        end_session(token)
         response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
 
     def find(uuid: str) -> Call:
@@ -106,7 +115,9 @@ def add_public_routes(app: FastAPI, state: State) -> None:
         call = find(uuid)
         # While the call runs the files are still being written.
         if call.status != "in_progress":
-            for name in AUDIO_FILES:
+            # The tap file may still be being written until the call's processing is over.
+            names = AUDIO_FILES if call.status in ("ready", "failed") else AUDIO_FILES[:1]
+            for name in names:
                 path = deps.storage.path(f"{call.storage_prefix}/{name}")
                 if path.is_file():
                     return FileResponse(path, media_type="audio/wav")
@@ -145,32 +156,31 @@ def add_public_routes(app: FastAPI, state: State) -> None:
         if ws.headers.get("origin") not in deps.allowed_origins or not auth.check(token) or hub.full():
             await ws.close(1008)
             return
-        with hub.subscribe() as queue:
+        with hub.subscribe(token) as queue:
             await ws.accept()
+            # A task group, so a cancelled connection takes both loops with it.
+            async with anyio.create_task_group() as tasks:
 
-            async def send() -> None:
-                while True:
+                async def send() -> None:
                     try:
-                        event = await asyncio.wait_for(queue.get(), SESSION_RECHECK_S)
-                    except TimeoutError:
-                        event = {}
-                    # Watching does not extend the session.
-                    if event is None or not auth.check(token, touch=False):
-                        return
-                    if event:
-                        await ws.send_json(event)
+                        while True:
+                            event: dict[str, Any] | None = {}
+                            with anyio.move_on_after(SESSION_RECHECK_S):
+                                event = await queue.get()
+                            # Watching does not extend the session.
+                            if event is None or not auth.check(token, touch=False):
+                                await ws.close(1008)
+                                break
+                            if event:
+                                await ws.send_json(event)
+                    except (RuntimeError, WebSocketDisconnect):
+                        pass  # the client is already gone
+                    tasks.cancel_scope.cancel()
 
-            async def drain() -> None:
-                while (await ws.receive())["type"] != "websocket.disconnect":
-                    pass
+                async def drain() -> None:
+                    while (await ws.receive())["type"] != "websocket.disconnect":
+                        pass
+                    tasks.cancel_scope.cancel()
 
-            tasks = [asyncio.create_task(send()), asyncio.create_task(drain())]
-            _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in pending:
-                task.cancel()
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            if not any(isinstance(r, WebSocketDisconnect) for r in results):
-                try:
-                    await ws.close(1008)
-                except (RuntimeError, WebSocketDisconnect):
-                    pass  # already closed by the client
+                tasks.start_soon(send)
+                tasks.start_soon(drain)

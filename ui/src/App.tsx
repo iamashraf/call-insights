@@ -12,6 +12,7 @@ const CallPage = lazy(() => import("./views/CallPage"));
 
 export function App() {
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
+  const [logoutError, setLogoutError] = useState("");
 
   useEffect(() => {
     setLoggedOutHandler(() => {
@@ -31,11 +32,14 @@ export function App() {
   if (!loggedIn) return <Login onLogin={() => { setLoggedIn(true); }} />;
 
   const logout = () => {
+    setLogoutError("");
     api.logout().then(
       () => {
         setLoggedIn(false);
       },
-      () => {},
+      () => {
+        setLogoutError("Could not log out. You are still logged in.");
+      },
     );
   };
 
@@ -55,6 +59,7 @@ export function App() {
           Log out
         </button>
       </header>
+      {logoutError && <p role="alert">{logoutError}</p>}
       <main id="content" className={styles.main}>
         <Suspense fallback={<p>Loading…</p>}>
           <Routes>

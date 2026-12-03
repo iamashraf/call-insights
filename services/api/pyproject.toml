@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "insights",
+  "anyio>=4",
   "argon2-cffi>=25.1",
   "fastapi>=0.120",
   "httpx>=0.28",

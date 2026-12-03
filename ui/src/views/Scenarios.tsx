@@ -3,16 +3,17 @@ import { Link, useNavigate } from "react-router";
 import { api, type CallDetail, type Scenario } from "../api";
 import { useTitle } from "../format";
 import styles from "../styles.module.css";
+import { useLatest } from "../useLatest";
 import { useLive } from "../useLive";
 
 type Card = Scenario & { latest: CallDetail | null };
 
-async function loadCards(): Promise<Card[]> {
-  const scenarios = await api.scenarios();
+async function loadCards(auto: boolean): Promise<Card[]> {
+  const scenarios = await api.scenarios(auto);
   return Promise.all(
     scenarios.map(async (s) => {
-      const [call] = await api.calls(1, `scenario:${s.id}`);
-      return { ...s, latest: call ? await api.call(call.uuid) : null };
+      const [call] = await api.calls(1, auto, `scenario:${s.id}`);
+      return { ...s, latest: call ? await api.call(call.uuid, auto) : null };
     }),
   );
 }
@@ -43,14 +44,20 @@ export default function Scenarios() {
   const navigate = useNavigate();
   useTitle("Scenarios");
 
-  const load = useCallback(() => {
-    loadCards().then(setCards, () => {
-      setError("Could not load scenarios.");
-    });
-  }, []);
-  useEffect(load, [load]);
+  const latest = useLatest();
+  const load = useCallback(
+    (auto: boolean) => {
+      latest(loadCards(auto), setCards, () => {
+        setError("Could not load scenarios.");
+      });
+    },
+    [latest],
+  );
+  useEffect(() => {
+    load(false);
+  }, [load]);
   useLive((event) => {
-    if (event.type === "insights_ready" || event.type === "insights_failed") load();
+    if (event.type === "insights_ready" || event.type === "insights_failed") load(true);
   });
 
   const run = (card: Card) => {

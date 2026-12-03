@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 import { api, ApiError, UUID, type CallDetail, type LiveEvent } from "../api";
 import CallView from "../components/CallView";
 import { useTitle } from "../format";
@@ -11,9 +11,11 @@ function Call({ uuid, live }: { uuid: string; live: boolean }) {
   const [detail, setDetail] = useState<CallDetail | null>(null);
   const [error, setError] = useState("");
   const navigate = useNavigate();
+  // Set when the page moved here by itself, so that load does not count as the user's.
+  const arrived = (useLocation().state as { auto?: boolean } | null)?.auto === true;
 
-  const load = useCallback(() => {
-    api.call(uuid).then(
+  const load = useCallback((auto: boolean) => {
+    api.call(uuid, auto).then(
       (fetched) => {
         setError("");
         setDetail((current) => merge(current, fetched));
@@ -25,19 +27,23 @@ function Call({ uuid, live }: { uuid: string; live: boolean }) {
       },
     );
   }, [uuid, live]);
-  useEffect(load, [load]);
+  useEffect(() => {
+    load(arrived);
+  }, [load, arrived]);
 
   useLive((event: LiveEvent) => {
     if (event.call_uuid !== uuid) return;
     if (live) setDetail((current) => applyEvent(current ?? blank(uuid), event));
     const finished = event.type === "insights_ready" || event.type === "insights_failed";
-    if (finished || (!live && event.type !== "utterance")) load();
-  }, load);
+    if (finished || (!live && event.type !== "utterance")) load(true);
+  }, () => {
+    load(true);
+  });
 
   const status = detail?.call.status;
   useEffect(() => {
     // Final results are in: switch to the detail view.
-    if (live && (status === "ready" || status === "failed")) void navigate(`/calls/${uuid}`, { replace: true });
+    if (live && (status === "ready" || status === "failed")) void navigate(`/calls/${uuid}`, { replace: true, state: { auto: true } });
   }, [live, status, uuid, navigate]);
 
   const title = status === "in_progress" ? "Call in progress" : "Call detail";

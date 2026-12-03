@@ -132,8 +132,10 @@ export function setLoggedOutHandler(handler: () => void) {
   onLoggedOut = handler;
 }
 
-async function send(method: "GET" | "POST", url: string, body?: object): Promise<Response> {
+// auto: the page asked by itself (event, reconnect, redirect), so the api must not extend the session.
+async function send(method: "GET" | "POST", url: string, body?: object, auto = false): Promise<Response> {
   const headers: Record<string, string> = {};
+  if (auto) headers["X-Auto-Request"] = "1";
   if (method !== "GET") headers["X-CSRF-Token"] = csrfToken;
   if (body) headers["Content-Type"] = "application/json";
   const response = await fetch(url, {
@@ -147,16 +149,16 @@ async function send(method: "GET" | "POST", url: string, body?: object): Promise
   return response;
 }
 
-async function get<T>(url: string, schema: z.ZodType<T>): Promise<T> {
-  return schema.parse(await (await send("GET", url)).json());
+async function get<T>(url: string, schema: z.ZodType<T>, auto: boolean): Promise<T> {
+  return schema.parse(await (await send("GET", url, undefined, auto)).json());
 }
 
 const csrf = z.object({ csrf_token: z.string() });
 const started = z.object({ call_uuid: z.string().regex(UUID) });
 
 export const api = {
-  async session() {
-    csrfToken = (await get("/api/auth/session", csrf)).csrf_token;
+  async session(auto = false) {
+    csrfToken = (await get("/api/auth/session", csrf, auto)).csrf_token;
   },
   async login(password: string) {
     csrfToken = csrf.parse(await (await send("POST", "/api/auth/login", { password })).json()).csrf_token;
@@ -165,13 +167,13 @@ export const api = {
     await send("POST", "/api/auth/logout");
     csrfToken = "";
   },
-  calls(limit: number, source?: string) {
+  calls(limit: number, auto: boolean, source?: string) {
     const query = new URLSearchParams({ limit: String(limit), ...(source && { source }) });
-    return get(`/api/calls?${query.toString()}`, z.array(callItem));
+    return get(`/api/calls?${query.toString()}`, z.array(callItem), auto);
   },
-  call: (uuid: string) => get(`/api/calls/${uuid}`, callDetail),
+  call: (uuid: string, auto: boolean) => get(`/api/calls/${uuid}`, callDetail, auto),
   audioUrl: (uuid: string) => `/api/calls/${uuid}/audio`,
-  scenarios: () => get("/api/scenarios", z.array(scenario)),
+  scenarios: (auto: boolean) => get("/api/scenarios", z.array(scenario), auto),
   async run(id: string) {
     return started.parse(await (await send("POST", `/api/scenarios/${id}/run`)).json()).call_uuid;
   },

@@ -30,7 +30,7 @@ export function useLive(onEvent: (event: LiveEvent) => void, onOpen?: () => void
         if (stopped) return;
         timer = setTimeout(() => {
           // A refused socket gives no status; this shows the login page if the session is gone.
-          api.session().catch(() => {});
+          api.session(true).catch(() => {});
           connect();
         }, delay);
         delay = Math.min(delay * 2, MAX_DELAY_MS);

@@ -4,6 +4,7 @@ import { api, type CallItem } from "../api";
 import { InProgress, SentimentChip, ToneTag } from "../components/Chips";
 import { clock, sourceName, useTitle, when } from "../format";
 import styles from "../styles.module.css";
+import { useLatest } from "../useLatest";
 import { useLive } from "../useLive";
 
 const STATUS = { in_progress: null, processing: "Analyzing…", ready: "-", failed: "Analysis failed" };
@@ -13,22 +14,34 @@ export default function CallsList() {
   const [error, setError] = useState("");
   useTitle("Calls");
 
-  const load = useCallback(() => {
-    api.calls(100).then(
-      (found) => {
-        setError("");
-        setCalls(found);
-      },
-      () => {
-        setError("Could not load calls.");
-      },
-    );
-  }, []);
-  useEffect(load, [load]);
+  const latest = useLatest();
+  const load = useCallback(
+    (auto: boolean) => {
+      latest(
+        api.calls(100, auto),
+        (found) => {
+          setError("");
+          setCalls(found);
+        },
+        () => {
+          setError("Could not load calls.");
+        },
+      );
+    },
+    [latest],
+  );
+  useEffect(() => {
+    load(false);
+  }, [load]);
   // Only events that change a row.
-  useLive((event) => {
-    if (!["utterance", "turn_scored", "summary_updated"].includes(event.type)) load();
-  }, load);
+  useLive(
+    (event) => {
+      if (!["utterance", "turn_scored", "summary_updated"].includes(event.type)) load(true);
+    },
+    () => {
+      load(true);
+    },
+  );
 
   return (
     <>

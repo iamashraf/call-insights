@@ -1,11 +1,12 @@
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 from api.app import Deps, create_apps
 from fastapi.testclient import TestClient
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 ORIGIN = "https://localhost:8443"
 PASSWORD = "correct horse battery"
@@ -42,6 +43,28 @@ class Clock:
         return self.now
 
 
+SENDERS = {
+    "call_started": "rec-controller",
+    "call_ended": "rec-controller",
+    "utterance": "tap-receiver",
+    "turn_scored": "tap-receiver",
+    "summary_updated": "tap-receiver",
+    "insights_ready": "insights-worker",
+    "insights_failed": "insights-worker",
+}
+
+
+def with_peer(app: ASGIApp) -> ASGIApp:
+    """Plays the mTLS layer: the x-test-peer header becomes the verified client name."""
+
+    async def wrapped(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and (peer := dict(scope["headers"]).get(b"x-test-peer")):
+            scope["client_name"] = peer.decode()
+        await app(scope, receive, send)
+
+    return wrapped
+
+
 class Env:
     ORIGIN, PASSWORD, UUID, PREFIX = ORIGIN, PASSWORD, UUID, PREFIX
 
@@ -76,16 +99,17 @@ class Env:
             )
         )
         self.public = TestClient(self.public_app, base_url=ORIGIN)
-        self.internal = TestClient(self.internal_app, base_url="https://api:8200")
+        self.internal = TestClient(with_peer(self.internal_app), base_url="https://api:8200")
 
     def login(self) -> str:
         r = self.public.post("/api/auth/login", json={"password": PASSWORD}, headers={"Origin": ORIGIN})
         assert r.status_code == 200, r.text
         return str(r.json()["csrf_token"])
 
-    def event(self, type_: str, data: Mapping[str, object], uuid: str = UUID) -> int:
+    def event(self, type_: str, data: Mapping[str, object], uuid: str = UUID, peer: str = "") -> int:
         body = {"type": type_, "call_uuid": uuid, "at": "2026-12-02T10:00:00Z", "data": data}
-        return int(self.internal.post("/internal/events", json=body).status_code)
+        headers = {"x-test-peer": peer or SENDERS.get(type_, "rec-controller")}
+        return int(self.internal.post("/internal/events", json=body, headers=headers).status_code)
 
     def start(self) -> None:
         data = {
@@ -99,7 +123,7 @@ class Env:
     def end(self) -> None:
         assert self.event("call_ended", {"ended_at": "2026-12-02T10:01:00Z", "duration_s": 60}) == 204
 
-    def put(self, **over: object) -> int:
+    def put(self, peer: str = "insights-worker", **over: object) -> int:
         body = {
             "outcome": "resolved",
             "overall_sentiment": 0.2,
@@ -108,9 +132,19 @@ class Env:
             "storage_prefix": PREFIX,
             **over,
         }
-        return int(self.internal.put(f"/internal/calls/{UUID}", json=body).status_code)
+        headers = {"x-test-peer": peer}
+        return int(self.internal.put(f"/internal/calls/{UUID}", json=body, headers=headers).status_code)
 
 
 @pytest.fixture
 def env(tmp_path: Path) -> Env:
     return Env(tmp_path)
+
+
+@pytest.fixture
+def one_loop(env: Env) -> Iterator[Env]:
+    """Both apps and any socket on one event loop, as in production."""
+    with env.public:
+        env.internal.portal = env.public.portal
+        yield env
+        env.internal.portal = None

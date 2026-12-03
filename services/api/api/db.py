@@ -103,6 +103,9 @@ class Store:
                     turn = s.get(Turn, key) or Turn(
                         call_uuid=key[0], turn_id=key[1], t=d.t, end=d.end, speaker=d.speaker, text=d.text
                     )
+                    # A redelivery keeps its scores; other words under the same id do not inherit them.
+                    if (turn.speaker, turn.text) != (d.speaker, d.text):
+                        turn.sentiment = turn.label = turn.tone = turn.tone_conf = None
                     turn.t, turn.end, turn.speaker, turn.text = d.t, d.end, d.speaker, d.text
                     s.add(turn)
                 case m.TurnScoredEvent(data=d):

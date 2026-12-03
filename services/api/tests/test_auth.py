@@ -117,3 +117,42 @@ def test_oversized_bodies_are_refused(env: Any) -> None:
     chunks = (big[i : i + 4096] for i in range(0, len(big), 4096))
     assert env.public.post("/api/auth/login", content=chunks, headers=headers).status_code == 413
     assert env.internal.post("/internal/events", content=big, headers=headers).status_code == 413
+
+
+def test_login_has_a_global_cap_across_client_addresses(env: Any) -> None:
+    def post(password: str, ip: str) -> int:
+        headers = {"Origin": env.ORIGIN, "X-Forwarded-For": ip}
+        r = env.public.post("/api/auth/login", json={"password": password}, headers=headers)
+        return int(r.status_code)
+
+    assert [post("bad", f"10.0.{i}.1") for i in range(30)] == [401] * 30
+    assert post("bad", "10.9.9.9") == 429
+    assert post(env.PASSWORD, "10.9.9.8") == 429
+    env.clock.now += 61
+    assert post(env.PASSWORD, "10.9.9.8") == 200
+
+
+def test_automatic_requests_do_not_extend_the_session(env: Any) -> None:
+    env.login()
+    env.clock.now += 10 * 60
+    assert env.public.get("/api/calls", headers={"X-Auto-Request": "1"}).status_code == 200
+    env.clock.now += 6 * 60
+    assert env.public.get("/api/calls").status_code == 401
+
+
+def test_audio_requests_do_not_extend_the_session(env: Any) -> None:
+    env.login()
+    env.clock.now += 10 * 60
+    assert env.public.get(f"/api/calls/{env.UUID}/audio").status_code == 404
+    env.clock.now += 6 * 60
+    assert env.public.get("/api/calls").status_code == 401
+
+
+def test_logging_in_again_revokes_the_old_session(env: Any) -> None:
+    env.login()
+    old = env.public.cookies["__Host-session"]
+    env.login()
+    assert env.public.get("/api/calls").status_code == 200
+    env.public.cookies.clear()
+    r = env.public.get("/api/calls", headers={"Cookie": f"__Host-session={old}"})
+    assert r.status_code == 401
