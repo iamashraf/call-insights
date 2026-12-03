@@ -1,0 +1,39 @@
+# The ui service: serves the built app from /srv and proxies /api to the api, verifying its cert.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+https://:8443 {
+	tls /run/secrets/tls.crt /run/secrets/tls.key {
+		protocols tls1.2 tls1.3
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	handle /api/* {
+		# The api sets its own security headers.
+		reverse_proxy https://api:8000 {
+			transport http {
+				tls_trust_pool file /run/secrets/ca.crt
+				tls_server_name api
+			}
+		}
+	}
+
+	handle {
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			X-Frame-Options DENY
+			Referrer-Policy no-referrer
+		}
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

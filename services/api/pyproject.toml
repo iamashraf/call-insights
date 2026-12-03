@@ -2,7 +2,20 @@
 name = "api"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["insights"]
+dependencies = [
+  "insights",
+  "argon2-cffi>=25.1",
+  "fastapi>=0.120",
+  "httpx>=0.28",
+  "pyyaml>=6.0",
+  "sqlmodel>=0.0.27",
+  "starlette>=0.49.1",
+  "uvicorn>=0.38",
+  "websockets>=15",
+]
+
+[dependency-groups]
+dev = ["cryptography>=45", "mypy>=1.18", "pip-audit>=2.9", "pytest>=8.4", "ruff>=0.14", "types-PyYAML>=6.0"]
 
 [tool.uv.sources]
 insights = { workspace = true }
