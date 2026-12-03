@@ -1,6 +1,10 @@
 # Piper TTS for the IVR prompts. The voice is pinned by revision and sha256 (fetch_voice.py).
 FROM docker.io/library/python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
-RUN pip install --no-cache-dir piper-tts==1.8.0
+# upgrade: security fixes published after the pinned base image was built.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
+# Regenerate: echo piper-tts==1.8.0 | uv pip compile - --universal --python-version 3.12 --generate-hashes
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/requirements.txt
 COPY fetch_voice.py /tmp/fetch_voice.py
 RUN python /tmp/fetch_voice.py && rm /tmp/fetch_voice.py
 USER 10001:10001

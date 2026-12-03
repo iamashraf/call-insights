@@ -1,7 +1,10 @@
 import asyncio
+import hashlib
+import os
 import sys
 import threading
 import types
+from pathlib import Path
 
 import pytest
 from insights import tone
@@ -73,6 +76,38 @@ def test_tone_maps_labels(monkeypatch: pytest.MonkeyPatch) -> None:
     model.scores = [0.0, 0.1, 0.9]
     assert tone.classify(b"\0\0") == ("unknown", 0.9)
     assert tone.classify(b"") == ("unknown", 0.0)
+
+
+@pytest.mark.parametrize("content", [b"weights", b"tampered"])
+def test_model_loads_only_pinned_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: bytes
+) -> None:
+    (tmp_path / "model.pt").write_bytes(content)
+    loaded: list[tuple[str, str | None]] = []
+
+    def snapshot_download(model: str, revision: str, allow_patterns: list[str]) -> str:
+        assert (model, revision) == ("iic/emotion2vec_plus_base", tone.REVISION)
+        assert allow_patterns == ["model.pt"]
+        return str(tmp_path)
+
+    def auto_model(model: str, disable_update: bool) -> None:
+        loaded.append((model, os.environ.get("TORCH_FORCE_WEIGHTS_ONLY_LOAD")))
+
+    hub = types.ModuleType("hub")
+    hub.snapshot_download = snapshot_download  # type: ignore[attr-defined]
+    funasr = types.ModuleType("funasr")
+    funasr.AutoModel = auto_model  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "modelscope.hub.snapshot_download", hub)
+    monkeypatch.setitem(sys.modules, "funasr", funasr)
+    monkeypatch.setenv("TORCH_FORCE_WEIGHTS_ONLY_LOAD", "0")
+    monkeypatch.setattr(tone, "FILES", {"model.pt": hashlib.sha256(b"weights").hexdigest()})
+    if content == b"weights":
+        tone._model.__wrapped__()
+        assert loaded == [(str(tmp_path), "1")]
+    else:
+        with pytest.raises(RuntimeError, match="model.pt"):
+            tone._model.__wrapped__()
+        assert loaded == []
 
 
 def test_classify_async_uses_its_own_single_thread(monkeypatch: pytest.MonkeyPatch) -> None:
