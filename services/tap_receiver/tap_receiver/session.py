@@ -142,6 +142,9 @@ class CallSession:
         if not continued:
             _create(self._part)
         self._file = self._part.open("r+b")
+        # the client's last_seq may be ahead of what reached the disk, so the first frame after
+        # reopening takes its loss from ts_ms against the file
+        self._trust_ts = resumed and continued
         if resumed:
             self.next_seq = 0 if last_seq is None else last_seq + 1
             if not continued:
@@ -218,7 +221,9 @@ class CallSession:
         # the time the pause does not explain, never more than the seq hole.
         unexplained = 0 if paused is None else (behind - paused + FRAME_MS // 2) // FRAME_MS
         lost = hole if paused is None else min(hole, max(unexplained, 0))
-        jitter = 0 if paused is not None else PAUSE_FILL_MS
+        if self._trust_ts and paused is None:
+            lost = max(hole, behind // FRAME_MS)
+        jitter = 0 if paused is not None or self._trust_ts else PAUSE_FILL_MS
         fill_ms = max(lost * FRAME_MS, behind // FRAME_MS * FRAME_MS if behind >= jitter else 0)
         # pause time is explained, so only the whole-call cap bounds it
         limit = MAX_CALL_MS if self._first_may_jump else MAX_GAP_MS
@@ -230,7 +235,7 @@ class CallSession:
         self._file.seek(HEADER_BYTES + offset * 4)
         self._file.write(frame.pcm)
         self._file.flush()  # to the OS, so a crash of this process keeps it
-        self._first_may_jump = False
+        self._first_may_jump = self._trust_ts = False
         self._lost(lost * FRAME_MS, lost)
         self.pos = offset + len(frame.pcm) // 4
         self.received += 1

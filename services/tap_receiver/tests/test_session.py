@@ -318,3 +318,17 @@ def test_a_failed_close_still_publishes_but_is_not_complete(storage: FakeStorage
     with pytest.raises(OSError):
         s.finalize(complete=True)
     assert read_wav(storage)[0] == 320 and stats(storage)["complete"] is False
+
+
+def test_reopen_counts_loss_even_when_last_seq_is_ahead_of_the_file(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    feed(s, 0)
+    feed(s, 1)
+    s.finalize(complete=False)
+    again = CallSession(storage, PREFIX, resumed=True, last_seq=5)  # 2..5 were sent, never saved
+    feed(again, 6)
+    feed(again, 7)
+    again.finalize(complete=True)
+    assert stats(storage)["frames_missing"] == 4
+    assert stats(storage)["gaps"] == [{"at_ms": 40, "len_ms": 80}]
+    assert read_wav(storage)[0] == 8 * 320
