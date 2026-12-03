@@ -6,7 +6,7 @@ dependencies = ["insights", "fastapi>=0.115", "uvicorn>=0.32", "numpy>=1.26"]
 
 [project.optional-dependencies]
 # Install this in the service image; unit tests run without it.
-models = ["insights[tone]"]
+models = ["insights[vad,tone]"]
 
 [tool.uv.sources]
 insights = { workspace = true }

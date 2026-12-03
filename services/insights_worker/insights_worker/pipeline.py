@@ -9,7 +9,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from insights import clients, tone
+from insights import clients, tone, vad
 from insights.redact import redact
 from insights.schemas import (
     AgentTone,
@@ -81,14 +81,25 @@ def _judgement(n: int) -> type[BaseModel]:
     return model
 
 
+def utterances(pcm: bytes) -> list[tuple[float, bytes]]:
+    """(start_s, pcm) speech stretches of one channel, cut as the live path cuts them."""
+    segmenter = vad.Segmenter()
+    return segmenter.feed(pcm) + segmenter.flush()
+
+
 async def _transcribe(speaker: Speaker, pcm: bytes) -> list[_Piece]:
-    # Raw text here; redaction runs after merging so numbers split across segments are caught.
-    segments = await clients.transcribe(audio.wav_bytes(pcm), redacted=False)
-    return [
-        _Piece(max(s.start, 0), max(s.end, s.start, 0), speaker, s.text.strip())
-        for s in segments
-        if not _NON_SPEECH.fullmatch(s.text)
-    ]
+    # One whisper request per utterance: on a whole channel whisper invents text in long
+    # silences and misplaces segment times.
+    pieces: list[_Piece] = []
+    for start, utt in await asyncio.to_thread(utterances, pcm):
+        # Raw text here; redaction runs after merging so numbers split across segments are caught.
+        segments = await clients.transcribe(audio.wav_bytes(utt), redacted=False)
+        pieces += [
+            _Piece(start + max(s.start, 0), start + max(s.end, s.start, 0), speaker, s.text.strip())
+            for s in segments
+            if not _NON_SPEECH.fullmatch(s.text)
+        ]
+    return pieces
 
 
 def _merge(pieces: list[_Piece]) -> list[_Piece]:

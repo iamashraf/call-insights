@@ -115,6 +115,8 @@ class Fakes:
         monkeypatch.setattr(tone, "classify", lambda pcm: ("angry", 0.9))
         monkeypatch.setattr(tone, "_model", lambda: None)
         monkeypatch.setenv("OLLAMA_MODEL", "test-llm")
+        # Default: the whole channel is one utterance starting at 0.
+        monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(0.0, pcm)])
 
 
 @pytest.fixture
@@ -160,6 +162,39 @@ def test_pipeline(fakes: Fakes) -> None:
 )
 def test_trajectory(scores: list[float], expected: str) -> None:
     assert pipeline.caller_sentiment(scores).trajectory == expected
+
+
+def test_each_utterance_is_transcribed_alone_at_its_offset(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Whole-channel whisper invents text in long silences and misplaces times (real e2e run).
+    sent: list[int] = []
+
+    async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
+        with wave.open(io.BytesIO(wav)) as w:
+            sent.append(w.getnframes())
+            first = np.frombuffer(w.readframes(1), np.int16)[0]
+        return [Segment(start=0.2, end=1.0, text="caller" if first > 0 else "agent")]
+
+    def utterances(pcm: bytes) -> list[tuple[float, bytes]]:
+        return [(3.0, pcm[:32000]), (10.0, pcm[:16000])]
+
+    monkeypatch.setattr(clients, "transcribe", transcribe)
+    monkeypatch.setattr(pipeline, "utterances", utterances)
+    out = _analyze()
+    assert sorted(sent) == [8000, 8000, 16000, 16000]  # one request per utterance, never the channel
+    assert sorted((t.t, t.end, t.speaker) for t in out.turns) == [
+        (3.2, 4.0, "agent"), (3.2, 4.0, "caller"), (10.2, 11.0, "agent"), (10.2, 11.0, "caller"),
+    ]
+
+
+def test_utterances_uses_the_vad_segmenter(monkeypatch: pytest.MonkeyPatch) -> None:
+    from insights import vad
+
+    probs = iter([0.0] * 10 + [0.9] * 20 + [0.0] * 40 + [0.9] * 20)
+    monkeypatch.setattr(vad, "_silero", lambda: lambda frame: next(probs, 0.0))
+    out = pipeline.utterances(b"\0\0" * vad.FRAME_SAMPLES * 90)
+    assert [round(s, 3) for s, _ in out] == [round(4 * vad.FRAME_S, 3), round(64 * vad.FRAME_S, 3)]
 
 
 def test_silent_call_skips_llm(fakes: Fakes) -> None:

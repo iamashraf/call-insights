@@ -21,7 +21,7 @@ from api import models as api_models
 from api.app import Deps, create_apps
 from api.scenario_client import runner
 from fastapi.testclient import TestClient
-from insights import clients, tone
+from insights import clients, tone, vad
 from insights.redact import redact
 from insights.schemas import Event, Insights, Metadata, TapStats
 from insights.storage import LocalStorage, call_prefix
@@ -164,6 +164,7 @@ def fake_models(monkeypatch: pytest.MonkeyPatch, *, whisper_status: int = 200) -
 
     monkeypatch.setattr(clients, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handle)))
     monkeypatch.setattr(tone, "_model", Emotion)
+    monkeypatch.setattr(vad, "_silero", lambda: lambda frame: 0.9 if any(frame) else 0.0)  # worker VAD
     monkeypatch.setenv("OLLAMA_MODEL", "test-llm")
     monkeypatch.delenv("PII_REDACTION", raising=False)
 

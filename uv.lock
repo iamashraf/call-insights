@@ -726,14 +726,14 @@ dependencies = [
 
 [package.optional-dependencies]
 models = [
-    { name = "insights", extra = ["tone"] },
+    { name = "insights", extra = ["tone", "vad"] },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "insights", editable = "services/insights" },
-    { name = "insights", extras = ["tone"], marker = "extra == 'models'", editable = "services/insights" },
+    { name = "insights", extras = ["vad", "tone"], marker = "extra == 'models'", editable = "services/insights" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]
