@@ -12,6 +12,11 @@ x-hardening: &hardening
   tmpfs: [/tmp]
   restart: unless-stopped
 
+# Shared by the clients and esl-filter, which checks the exact values they send.
+x-tap-url: &tap-url wss://tap-receiver:9300/tap
+# Where FreeSWITCH sees the rendered scenario audio (its scenarios-build mount).
+x-playback-dir: &playback-dir /scenarios
+
 x-py-env: &py-env
   DATA_DIR: /data/calls
   RECORDINGS_DIR: /recordings
@@ -23,7 +28,7 @@ x-py-env: &py-env
   WHISPER_URL: https://${HOST_GATEWAY:-host.containers.internal}:9443/whisper
   API_INTERNAL_URL: https://api:8200
   JOBS_URL: https://insights-worker:8100/jobs
-  TAP_URL: wss://tap-receiver:9300/tap
+  TAP_URL: *tap-url
   ESL_HOST: freeswitch
   ESL_PORT: "8022"
   RUNNER_URL: https://scenario-runner:8300
@@ -101,8 +106,8 @@ services:
     depends_on: [freeswitch]
     user: "10007:10007"
     environment:
-      TAP_URL: wss://tap-receiver:9300/tap
-      PLAYBACK_DIR: /scenarios
+      TAP_URL: *tap-url
+      PLAYBACK_DIR: *playback-dir
     command: ["--route", "127.0.0.1:8031=rec-controller", "--route", "127.0.0.1:8032=scenario-runner"]
 
   esl-proxy:
@@ -210,7 +215,7 @@ services:
     environment:
       <<: *py-env
       SCENARIOS_BUILD_DIR: /scenarios-build
-      PLAYBACK_DIR: /scenarios
+      PLAYBACK_DIR: *playback-dir
       ESL_PORT: "8023"
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}

@@ -22,19 +22,22 @@ from dataclasses import dataclass
 
 MAX_FRAME = 4096
 MAX_CONNECTIONS = 16
+# A client that has not sent a valid userauth within this many seconds is dropped.
+AUTH_TIMEOUT_S = 10.0
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-PASSWORD = r"[A-Za-z0-9]{16,128}"
+# Characters of the ESL user passwords scripts/secrets.sh generates.
+LOGIN_CHARS = r"[A-Za-z0-9]{16,128}"
 SCENARIO_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # rec_controller/controller.py _argument() keeps only these characters; call_started_at is ISO 8601.
 META_VALUE = re.compile(r"[A-Za-z0-9._+@:~%!*()-]{0,256}")
 META_KEYS = {"call_source", "caller", "callee", "sip_call_id", "call_started_at"}
 _TAP_EVENTS = ("connect", "connect_failed", "disconnect", "reconnect", "overrun", "server_message", "stopped")
-REC_SUBSCRIBE = "event json CHANNEL_ANSWER RECORD_STOP CHANNEL_HANGUP_COMPLETE BACKGROUND_JOB CUSTOM " + " ".join(
-    f"audio_tap::{name}" for name in _TAP_EVENTS
+REC_SUBSCRIBE = "event json CHANNEL_ANSWER RECORD_STOP CHANNEL_HANGUP_COMPLETE BACKGROUND_JOB CUSTOM " + (
+    " ".join(f"audio_tap::{name}" for name in _TAP_EVENTS)
 )
 RUNNER_SUBSCRIBE = "event plain CHANNEL_ANSWER BACKGROUND_JOB"
 _ORIGINATE = re.compile(
-    rf"bgapi originate \{{origination_uuid={UUID},ignore_early_media=true,originate_timeout=30,"
+    rf"bgapi originate \{{origination_uuid=({UUID}),ignore_early_media=true,originate_timeout=30,"
     r"rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80,origination_caller_id_number=1900,"
     r"sip_h_X-Scenario=([a-z0-9-]{1,64})\}sofia/generator/5000@kamailio:5062;transport=tls "
     r"&playback\(([A-Za-z0-9._/-]{1,512})\)"
@@ -89,20 +92,34 @@ def _tap_ok(line: str, cfg: Config) -> bool:
     return json.dumps(obj, separators=(",", ":")) == arg
 
 
+def _kill_ok(line: str, originated: frozenset[str]) -> bool:
+    m = re.fullmatch(rf"bgapi uuid_kill ({UUID})", line)
+    return m is not None and m.group(1) in originated
+
+
 def _originate_ok(line: str, cfg: Config) -> bool:
     m = _ORIGINATE.fullmatch(line)
     if not m:
         return False
-    scenario, playback = m.group(1), m.group(2)
+    scenario, playback = m.group(2), m.group(3)
     return bool(SCENARIO_ID.fullmatch(scenario)) and playback == f"{cfg.playback_dir}/{scenario}/caller.wav"
 
 
-def allowed(role: str, line: str, authed: bool, cfg: Config) -> bool:
+def originated_uuid(line: str) -> str | None:
+    """The origination_uuid of an originate line, or None."""
+    m = _ORIGINATE.fullmatch(line)
+    return m.group(1) if m else None
+
+
+def allowed(
+    role: str, line: str, authed: bool, cfg: Config, originated: frozenset[str] = frozenset()
+) -> bool:
+    """originated: uuids this session has originated; uuid_kill is allowed only for those."""
     if not isinstance(line, str) or not _PRINTABLE.fullmatch(line) or len(line) > MAX_FRAME:
         return False
     if role == "rec-controller":
         if not authed:
-            return re.fullmatch(rf"userauth rec-controller@esl:{PASSWORD}", line) is not None
+            return re.fullmatch(rf"userauth rec-controller@esl:{LOGIN_CHARS}", line) is not None
         return (
             line == REC_SUBSCRIBE
             or re.fullmatch(rf"bgapi uuid_exists {UUID}", line) is not None
@@ -110,10 +127,10 @@ def allowed(role: str, line: str, authed: bool, cfg: Config) -> bool:
         )
     if role == "scenario-runner":
         if not authed:
-            return re.fullmatch(rf"userauth scenario-runner@esl:{PASSWORD}", line) is not None
+            return re.fullmatch(rf"userauth scenario-runner@esl:{LOGIN_CHARS}", line) is not None
         return (
             line == RUNNER_SUBSCRIBE
-            or re.fullmatch(rf"bgapi uuid_kill {UUID}", line) is not None
+            or _kill_ok(line, originated)
             or _originate_ok(line, cfg)
         )
     return False
@@ -137,6 +154,7 @@ async def _session(
     up_host: str,
     up_port: int,
     cfg: Config,
+    auth_timeout: float,
 ) -> None:
     try:
         up_r, up_w = await asyncio.open_connection(up_host, up_port)
@@ -145,19 +163,29 @@ async def _session(
         return
     back = asyncio.create_task(_pump(up_r, client_w))
     authed = False
+    originated: frozenset[str] = frozenset()
     try:
         while True:
             try:
-                frame = await client_r.readuntil(b"\n\n")
+                if authed:
+                    frame = await client_r.readuntil(b"\n\n")
+                else:
+                    async with asyncio.timeout(auth_timeout):
+                        frame = await client_r.readuntil(b"\n\n")
             except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError, ValueError):
                 break
+            except TimeoutError:
+                log.warning("no userauth from %s within %ss; closing", role, auth_timeout)
+                break
             line = parse_frame(frame)
-            if line is None or not allowed(role, line, authed, cfg):
+            if line is None or not allowed(role, line, authed, cfg, originated):
                 # The first word only: userauth lines carry the password.
                 word = (line or "").split(" ", 1)[0][:32]
                 log.warning("refused a command from %s (%s); closing", role, word or "malformed frame")
                 break
             authed = True
+            if (new := originated_uuid(line)) is not None:
+                originated |= {new}
             up_w.write(frame)
             await up_w.drain()
     finally:
@@ -166,7 +194,15 @@ async def _session(
         back.cancel()
 
 
-async def serve(host: str, port: int, role: str, up_host: str, up_port: int, cfg: Config) -> asyncio.Server:
+async def serve(
+    host: str,
+    port: int,
+    role: str,
+    up_host: str,
+    up_port: int,
+    cfg: Config,
+    auth_timeout: float = AUTH_TIMEOUT_S,
+) -> asyncio.Server:
     slots = asyncio.Semaphore(MAX_CONNECTIONS)
 
     async def handle(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
@@ -174,14 +210,16 @@ async def serve(host: str, port: int, role: str, up_host: str, up_port: int, cfg
             w.close()
             return
         async with slots:
-            await _session(r, w, role, up_host, up_port, cfg)
+            await _session(r, w, role, up_host, up_port, cfg, auth_timeout)
 
     return await asyncio.start_server(handle, host, port, limit=MAX_FRAME)
 
 
 async def _main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    p.add_argument("--route", action="append", required=True, help="host:port=role (rec-controller|scenario-runner)")
+    p.add_argument(
+        "--route", action="append", required=True, help="host:port=role (rec-controller|scenario-runner)"
+    )
     p.add_argument("--upstream", default="127.0.0.1:8021")
     a = p.parse_args()
     cfg = Config(
@@ -201,5 +239,7 @@ async def _main() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format='{"service":"esl-filter","level":"%(levelname)s","msg":"%(message)s"}')
+    logging.basicConfig(
+        level=logging.INFO, format='{"service":"esl-filter","level":"%(levelname)s","msg":"%(message)s"}'
+    )
     asyncio.run(_main())

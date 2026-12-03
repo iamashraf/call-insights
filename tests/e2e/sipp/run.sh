@@ -132,14 +132,24 @@ freeswitch)
   # bgapi replies carry Job-UUID twice (Reply-Text and a header); count the replies.
   jobs_ok() { [ "$(grep -c 'Reply-Text: +OK Job-UUID' /tmp/esl.out)" = "$1" ]; }
   esl_rec() { esl_out rec-controller 8022 "userauth rec-controller@esl:$PR" "bgapi uuid_exists $U"; grep -q '+OK accepted' /tmp/esl.out && jobs_ok 1; }
-  esl_runner() { esl_out scenario-runner 8023 "userauth scenario-runner@esl:$PS" "bgapi uuid_kill $U"; grep -q '+OK accepted' /tmp/esl.out && jobs_ok 1; }
+  # Places a real scenario call (no audio is rendered, so it ends at once), then kills it.
+  esl_runner() {
+    esl_out scenario-runner 8023 "userauth scenario-runner@esl:$PS" "event plain CHANNEL_ANSWER BACKGROUND_JOB" \
+      "bgapi originate {$OV}$DEST &playback(/scenarios/billing-dispute/caller.wav)" "bgapi uuid_kill $U"
+    grep -q '+OK accepted' /tmp/esl.out && grep -q 'event listener enabled' /tmp/esl.out && jobs_ok 2
+  }
   # Attack line, then a valid command: passes only if nothing after the attack is answered.
-  runner_refuses() { esl_out scenario-runner 8023 "userauth scenario-runner@esl:$PS" "$1" "bgapi uuid_kill $U"; grep -q '+OK accepted' /tmp/esl.out && jobs_ok 0; }
+  # The follow-up subscription is always allowed, so no reply to it means the attack closed the session.
+  runner_refuses() {
+    esl_out scenario-runner 8023 "userauth scenario-runner@esl:$PS" "$1" "event plain CHANNEL_ANSWER BACKGROUND_JOB"
+    grep -q '+OK accepted' /tmp/esl.out && ! grep -q 'event listener enabled' /tmp/esl.out
+  }
   rec_refuses() { esl_out rec-controller 8022 "userauth rec-controller@esl:$PR" "$1" "bgapi uuid_exists $U"; grep -q '+OK accepted' /tmp/esl.out && jobs_ok 0; }
   OV="origination_uuid=$U,ignore_early_media=true,originate_timeout=30,rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80,origination_caller_id_number=1900,sip_h_X-Scenario=billing-dispute"
   DEST="sofia/generator/5000@kamailio:5062;transport=tls"
   expect 0 "ESL rec-controller: userauth and bgapi uuid_exists pass the filter" esl_rec
-  expect 0 "ESL scenario-runner: userauth and bgapi uuid_kill pass the filter" esl_runner
+  expect 0 "ESL scenario-runner: userauth, subscription, originate and uuid_kill of that call pass" esl_runner
+  expect 0 "uuid_kill of a call this session did not originate is refused" runner_refuses "bgapi uuid_kill $U"
   expect 0 "originate with api_on_answer is refused" runner_refuses "bgapi originate {$OV,api_on_answer=system id}$DEST &playback(/scenarios/billing-dispute/caller.wav)"
   expect 0 "originate with execute_on_answer is refused" runner_refuses "bgapi originate {$OV,execute_on_answer=system id}$DEST &playback(/scenarios/billing-dispute/caller.wav)"
   expect 0 "originate with &system() is refused" runner_refuses "bgapi originate {$OV}$DEST &system(id)"

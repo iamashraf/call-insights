@@ -15,7 +15,6 @@ GITLEAKS_IMG = docker.io/zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb
 TRIVY_IMG    = docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 HADOLINT_IMG = docker.io/hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
 CADDY_IMG    = docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-PY_IMG       = docker.io/library/python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 RUFF_VERSION = 0.17.6
 PIP_AUDIT_VERSION = 2.10.1
 
@@ -79,8 +78,6 @@ test-infra:
 	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
 	$(RUN) --network none $(SRC) --entrypoint sh localhost/call-insights-kamailio tests/e2e/test_kamailio_provision.sh
 	sh tests/e2e/test_host_check.sh
-	$(RUN) --network none -v "$(CURDIR)/freeswitch/esl-filter:/t:ro,Z" -w /t -e PYTHONDONTWRITEBYTECODE=1 $(PY_IMG) \
-	  python -m unittest test_esl_filter
 	$(RUN) --network none $(SRC) docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
 	  sh tests/e2e/test_freeswitch_entrypoint.sh
 	PODMAN="$(PODMAN)" CADDY_IMG=$(CADDY_IMG) sh tests/e2e/test_host_proxy.sh
@@ -91,7 +88,7 @@ test-infra:
 
 test-py:
 	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv -e UV_PROJECT_ENVIRONMENT=/tmp/venv --tmpfs /tmp:exec $(UV_IMG) \
-	  sh -c 'uv sync --frozen --all-packages && uv run --frozen pytest -q -p no:cacheprovider services tests/test_contracts.py'
+	  sh -c 'uv sync --frozen --all-packages && uv run --frozen pytest -q -p no:cacheprovider'
 
 test-ui:
 	$(RUN) -v "$(CURDIR)/ui:/ui:ro,Z" --tmpfs /tmp:exec $(NODE_IMG) \
@@ -150,7 +147,7 @@ e2e-clean:
 security: ruff pip-audit npm-audit gitleaks lint-containers trivy tls-check
 
 ruff:
-	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv $(UV_IMG) uvx ruff@$(RUFF_VERSION) check --no-cache --select S services $(wildcard scenarios)
+	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv $(UV_IMG) uvx ruff@$(RUFF_VERSION) check --no-cache .
 
 pip-audit:
 	@[ -f uv.lock ] || { echo "pip-audit: uv.lock is missing"; exit 1; }
