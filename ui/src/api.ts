@@ -1,6 +1,9 @@
 // Everything from the network is parsed with zod before the UI sees it.
 import { z } from "zod";
 
+// zod's compiled parsers probe for eval, which the CSP blocks and reports.
+z.config({ jitless: true });
+
 const turnId = z.union([z.string(), z.number()]).transform(String);
 const speaker = z.enum(["caller", "agent"]);
 const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
