@@ -96,17 +96,23 @@ test-ui:
 
 e2e: e2e-kamailio
 
+.PHONY: e2e-clean
+
 # Kamailio routing, auth and limits, with SIPp and a SIPp stand-in for FreeSWITCH.
 e2e-kamailio:
 	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
 	$(PODMAN) build -q -t localhost/call-insights-sipp tests/e2e/sipp >/dev/null
 	$(KTEST) up -d kamailio fake-freeswitch
 	@# Fail fast instead of letting a crash-looping container sit behind its restart policy.
-	sleep 5; $(PODMAN) logs call-insights_kamailio_1 2>&1 | grep -qE 'provision: [0-9]+ SIP users' || { $(PODMAN) logs call-insights_kamailio_1; $(KTEST) down; exit 1; }
+	sleep 5; $(PODMAN) logs call-insights_kamailio_1 2>&1 | grep -qE 'provision: [0-9]+ SIP users' || { $(PODMAN) logs call-insights_kamailio_1; $(MAKE) e2e-clean; exit 1; }
 	$(KTEST) run --rm sipp basic; s1=$$?; \
 	$(KTEST) run --rm sipp brute; s2=$$?; \
 	$(KTEST) run --rm sipp flood; s3=$$?; \
-	$(KTEST) down; [ $$s1 = 0 ] && [ $$s2 = 0 ] && [ $$s3 = 0 ]
+	$(MAKE) e2e-clean; [ $$s1 = 0 ] && [ $$s2 = 0 ] && [ $$s3 = 0 ]
+
+# podman-compose down can hang on this machine; remove the two containers directly.
+e2e-clean:
+	-$(PODMAN) rm -f -t 2 call-insights_kamailio_1 call-insights_fake-freeswitch_1 >/dev/null
 
 # --- security ---
 security: ruff pip-audit npm-audit gitleaks lint-containers trivy tls-check

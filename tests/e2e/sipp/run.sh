@@ -21,11 +21,19 @@ expect() {
 }
 # sipp over TLS with a dev-CA client cert: "freeswitch", or "api" to stand in for a softphone.
 # SIPp always loads a client cert in TLS mode, so cert-less clients are checked with openssl.
+# TLS is terminated by socat (verifying Kamailio's cert and name); SIPp speaks TCP to it.
 sip() {
   port=$1 ident=$2; shift 2
-  sipp "$K:$port" -t l1 -tls_ca "$SEC/ca.crt" -tls_cert "$SEC/$ident.crt" -tls_key "$SEC/$ident.key" \
-    -m 1 -timeout 10s -timeout_error -nostdin -trace_err -error_file /tmp/err.log "$@"
-  rc=$?; [ -s /tmp/err.log ] && tail -n 3 /tmp/err.log; return $rc
+  rm -f /tmp/err.log
+  socat TCP-LISTEN:${LPORT:-15000},bind=127.0.0.1,reuseaddr \
+    "OPENSSL:$K:$port,cafile=$SEC/ca.crt,cert=$SEC/$ident.crt,key=$SEC/$ident.key,verify=1,commonname=kamailio" &
+  tunnel=$!
+  sleep 0.3
+  sipp 127.0.0.1:${LPORT:-15000} -t t1 -m 1 -timeout 10s -timeout_error -nostdin -trace_err -error_file /tmp/err.log "$@"
+  rc=$?
+  kill $tunnel 2>/dev/null; wait $tunnel 2>/dev/null
+  [ -s /tmp/err.log ] && tail -n 3 /tmp/err.log
+  return $rc
 }
 # Sends one OPTIONS over TLS without a client cert; prints the status line if any.
 options_nocert() {
@@ -51,19 +59,21 @@ basic)
   expect 0 "no client cert on 5061: OPTIONS answered" options_nocert 5061
   expect 1 "no client cert on 5062: nothing answered" options_nocert 5062
   # A registered softphone receives the call on its own registration connection.
-  sip 5061 api -sf $S/uas_reg.xml -key user 2000 -au 2000 -ap "$(pw 2000)" -timeout 20s >/tmp/uas.out 2>&1 &
+  LPORT=15001 sip 5061 api -sf $S/uas_reg.xml -key user 2000 -au 2000 -ap "$(pw 2000)" -timeout 20s >/tmp/uas.out 2>&1 &
   uas=$!
   sleep 2
   expect 0 "INVITE 1001 -> 2000 is placed" sip 5061 api -sf $S/uac_auth.xml -key user 1001 -s 2000 -au 1001 -ap "$(pw 1001)"
   if wait $uas; then pass "registered 2000 answered over its own connection"; else cp /tmp/uas.out /tmp/out; flunk "registered 2000 answered over its own connection"; fi
   ;;
 brute)
+  # Positive control first, so a broken harness cannot pass the ban check.
+  expect 0 "before: the right password works" sip 5061 api -sf $S/reg_ok.xml -key user 1001 -au 1001 -ap "$(pw 1001)"
   for i in 1 2 3 4 5 6; do sip 5061 api -sf $S/reg_bad.xml -key user 1001 -au 1001 -ap "wrong$i" >/dev/null 2>&1; done
   expect 1 "after 6 bad passwords the right one is refused (IP banned)" sip 5061 api -sf $S/reg_ok.xml -key user 1001 -au 1001 -ap "$(pw 1001)"
   ;;
 flood)
-  expect 1 "an OPTIONS flood gets dropped" sipp "$K:5061" -t l1 -tls_ca "$SEC/ca.crt" -tls_cert "$SEC/api.crt" -tls_key "$SEC/api.key" \
-    -sf $S/options.xml -r 300 -m 900 -timeout 20s -nostdin
+  expect 0 "before: one OPTIONS is answered" sip 5061 api -sf $S/options.xml
+  expect 1 "an OPTIONS flood gets dropped" sip 5061 api -sf $S/options.xml -r 300 -m 900 -timeout 20s
   ;;
 esac
 exit $fail

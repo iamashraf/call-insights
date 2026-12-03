@@ -1,2 +1,4 @@
-# setid destination
-1 sip:freeswitch:5081;transport=tls
+# setid destination flags
+# flags 16: resolve "freeswitch" when sending, not at load (dispatcher DS_NODNSARES_DST),
+# so Kamailio can start before FreeSWITCH and follows its address across restarts.
+1 sip:freeswitch:5081;transport=tls 16

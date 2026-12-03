@@ -14,8 +14,14 @@ services:
       default:
         aliases: [freeswitch]
     volumes: ["./tests/e2e/sipp:/sipp:ro,Z"]
-    entrypoint: ["sipp", "-sf", "/sipp/uas.xml", "-t", "l1", "-p", "5081", "-nostdin",
-                 "-tls_cert", "/run/secrets/tls.crt", "-tls_key", "/run/secrets/tls.key", "-tls_ca", "/run/secrets/ca.crt"]
+    # TLS (client cert required, dev CA) by socat; SIPp answers behind it over TCP.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        socat OPENSSL-LISTEN:5081,reuseaddr,fork,cert=/run/secrets/tls.crt,key=/run/secrets/tls.key,cafile=/run/secrets/ca.crt,verify=1
+        TCP:127.0.0.1:15081 &
+        exec sipp -sf /sipp/uas.xml -t t1 -i 127.0.0.1 -p 15081 -nostdin
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10004", gid: "10004", mode: "0400"}
       - {source: call_insights_tls_crt_freeswitch, target: tls.crt, uid: "10004", gid: "10004", mode: "0400"}
