@@ -1,4 +1,6 @@
 # setid destination flags
-# flags 16: resolve "freeswitch" when sending, not at load (dispatcher DS_NODNSARES_DST),
-# so Kamailio can start before FreeSWITCH and follows its address across restarts.
-1 sip:freeswitch:5081;transport=tls 16
+# FreeSWITCH by its fixed address on the compose "internal" network (compose.yaml): it is
+# also on "edge", and its SIP listens only on the internal address. By name, Kamailio
+# reached the edge address (seen in e2e-freeswitch), even with an extra_hosts entry.
+# flags 16: no DNS at load (dispatcher DS_NODNSARES_DST).
+1 sip:172.31.250.10:5081;transport=tls 16

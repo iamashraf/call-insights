@@ -3,9 +3,10 @@
 ## Services, ports, identities
 | Service | Listens (internal) | TLS server | Client certs it accepts |
 | --- | --- | --- | --- |
-| kamailio | 5061 SIP/TLS (published) | yes | optional (softphones), freeswitch verified |
+| kamailio | 5061 SIP/TLS (published) | yes | optional (softphones); any dev-CA cert is still digest-challenged |
+| kamailio internal | 5062 SIP/TLS (not published) | yes | freeswitch only; FreeSWITCH sends its outbound legs here (`sip:...@kamailio:5062;transport=tls`) |
 | freeswitch | 5081 SIP/TLS; ESL 127.0.0.1:8021 | yes | kamailio |
-| esl-proxy (ghostunnel, freeswitch netns) | 8022 | yes | rec-controller, scenario-runner |
+| esl-proxy (ghostunnel, freeswitch netns) | 8022 | yes | rec-controller, scenario-runner; then ESL `userauth <user>@esl:<esl_password>` (users `rec-controller`, `scenario-runner`) |
 | tap-receiver | 9300 wss `/tap` | yes | freeswitch + bearer |
 | insights-worker | 8100 | yes | rec-controller |
 | api internal | 8200 | yes | rec-controller, tap-receiver, insights-worker |
@@ -90,5 +91,5 @@ HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m sc
 
 ## FreeSWITCH channel contract
 Inbound legs set channel variables `call_source` (`softphone` or `scenario:<id>`) and `record_path`. Only those legs are tapped. Recording: `/recordings/<uuid>.wav`.
-rec-controller sends `bgapi audio_tap <uuid> start <TAP_URL> {"metadata":{call_source,caller,callee,sip_call_id,call_started_at}}` and `bgapi uuid_exists <uuid>`. An ESL allow list must permit both. tap-receiver uses `call_started_at` if it is within a day of the tap's `started_at`.
+rec-controller sends `bgapi audio_tap <uuid> start <TAP_URL> {"metadata":{call_source,caller,callee,sip_call_id,call_started_at}}` and `bgapi uuid_exists <uuid>`. ESL user `rec-controller` may call only `audio_tap` and `uuid_exists`; user `scenario-runner` only `originate` and `uuid_kill` (`freeswitch/conf/directory/esl.xml`). Plain `auth` is refused. FreeSWITCH has no system/spawn commands. tap-receiver uses `call_started_at` if it is within a day of the tap's `started_at`.
 Module: https://github.com/iamashraf/mod_audio_tap at build arg `MOD_AUDIO_TAP_REF`, passed as a local build context named `audiotap` (repo is private; no git credentials in images). Base image `localhost/freeswitch-base:1.11.4` built by `make base` in that repo (FreeSWITCH prefix and libwebsockets installed, with headers and pkg-config).

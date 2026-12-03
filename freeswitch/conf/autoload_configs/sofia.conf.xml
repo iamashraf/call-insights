@@ -14,7 +14,7 @@
       <settings>
         <param name="context" value="public"/>
         <param name="dialplan" value="XML"/>
-        <param name="sip-ip" value="$${local_ip_v4}"/>
+        <param name="sip-ip" value="$${fs_sip_ip}"/>
         <param name="rtp-ip" value="$${local_ip_v4}"/>
         <param name="ext-rtp-ip" value="$${host_lan_ip}"/>
         <param name="sip-port" value="5080"/>
@@ -43,7 +43,7 @@
       <settings>
         <param name="context" value="generator"/>
         <param name="dialplan" value="XML"/>
-        <param name="sip-ip" value="$${local_ip_v4}"/>
+        <param name="sip-ip" value="$${fs_sip_ip}"/>
         <param name="rtp-ip" value="$${local_ip_v4}"/>
         <param name="sip-port" value="5084"/>
         <param name="tls" value="true"/>

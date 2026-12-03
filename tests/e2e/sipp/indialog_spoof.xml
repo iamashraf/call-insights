@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!-- A forged in-dialog BYE (To tag, Route through Kamailio) for a dialog Kamailio never saw.
+     Kamailio must refuse it (403) instead of relaying it to FreeSWITCH. -->
+<scenario name="in-dialog request without a dialog">
+  <send retrans="500"><![CDATA[
+BYE sip:fs@freeswitch:5081;transport=tls SIP/2.0
+Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
+Route: <sip:kamailio:5061;transport=tls;r2=on;lr>, <sip:kamailio:5062;transport=tls;r2=on;lr>
+From: <sip:[user]@kamailio>;tag=[pid]SIPpTag00[call_number]
+To: <sip:fs@freeswitch>;tag=forged-dialog-tag
+Call-ID: [call_id]
+CSeq: 2 BYE
+Max-Forwards: 70
+Content-Length: 0
+
+]]></send>
+  <recv response="403" timeout="5000"/>
+</scenario>

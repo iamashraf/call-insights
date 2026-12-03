@@ -11,9 +11,10 @@ services:
     tmpfs: [/tmp]
     user: "10004:10004"
     networks:
-      default:
+      internal:
+        ipv4_address: 172.31.250.10   # where Kamailio's extra_hosts entry points
         aliases: [freeswitch]
-    volumes: ["./tests/e2e/sipp:/sipp:ro,Z"]
+    volumes: ["./tests/e2e/sipp:/sipp:ro,z"]
     # TLS (client cert required, dev CA) by socat; SIPp answers behind it over TCP.
     entrypoint:
       - sh

@@ -2,7 +2,13 @@
 <!-- Answers an INVITE, then waits for BYE. Contact comes from -key contact. Used as the
      fake FreeSWITCH, and as -oocsf for the registered softphone (reg_hold.xml). -->
 <scenario name="fake freeswitch">
-  <recv request="INVITE" crlf="true"/>
+  <recv request="INVITE" crlf="true">
+    <action>
+      <!-- Echoed back in X-Seen so the caller can check that forged headers were
+           stripped (uac_spoof.xml); this UAS never exits, so its own failures go unseen. -->
+      <ereg regexp="spoofed" search_in="msg" assign_to="forged"/>
+    </action>
+  </recv>
   <send><![CDATA[
 SIP/2.0 200 OK
 [last_Via:]
@@ -12,6 +18,7 @@ SIP/2.0 200 OK
 [last_CSeq:]
 [last_Record-Route:]
 Contact: <[contact]>
+X-Seen: [$forged]
 Content-Type: application/sdp
 Content-Length: [len]
 

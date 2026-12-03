@@ -41,6 +41,11 @@ services:
     <<: *hardening
     build: ./kamailio
     image: localhost/call-insights-kamailio
+    # Fixed internal addresses keep SIP between Kamailio and FreeSWITCH on the internal
+    # network (both are also on edge, where name lookups could return the other address).
+    networks:
+      internal: {ipv4_address: 172.31.250.5}
+      edge: {}
     user: "10003:10003"
     tmpfs: [/tmp, "/run/kamailio:U,mode=0700"]   # U: owned by the container user
     environment:
@@ -63,12 +68,17 @@ services:
         MOD_AUDIO_TAP_REF: ${MOD_AUDIO_TAP_REF:-unset}
         AUDIO_TAP: ${AUDIO_TAP:-off}
     image: localhost/call-insights-freeswitch
+    networks:
+      internal: {ipv4_address: 172.31.250.10}
+      edge: {}
+    extra_hosts: ["kamailio:172.31.250.5"]
     stdin_open: true   # FreeSWITCH runs with -c (console logging); keep stdin open so it never sees EOF
     # Own UID, shared group 10001 so the Python services can read and move recordings.
     user: "10002:10001"
     tmpfs: [/tmp, "/run/freeswitch:U,mode=0700"]
     environment:
       HOST_LAN_IP: ${HOST_LAN_IP:?set HOST_LAN_IP in .env}
+      FS_SIP_IP: 172.31.250.10
     ports: ["16384-16484:16384-16484/udp"]
     volumes:
       - recordings:/recordings
@@ -105,6 +115,7 @@ services:
     <<: *py
     build: {context: ., dockerfile: services/rec_controller/Containerfile}
     image: localhost/call-insights-rec-controller
+    networks: [internal]
     volumes: [calls-data:/data/calls, recordings:/recordings]
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
@@ -116,6 +127,7 @@ services:
     <<: *py
     build: {context: ., dockerfile: services/tap_receiver/Containerfile}
     image: localhost/call-insights-tap-receiver
+    networks: [internal, edge]
     volumes: [calls-data:/data/calls, model-cache:/cache]
     environment:
       <<: *py-env
@@ -131,6 +143,7 @@ services:
     <<: *py
     build: {context: ., dockerfile: services/insights_worker/Containerfile}
     image: localhost/call-insights-insights-worker
+    networks: [internal, edge]
     volumes: [calls-data:/data/calls, model-cache:/cache]
     environment:
       <<: *py-env
@@ -145,8 +158,9 @@ services:
     <<: *py
     build: {context: ., dockerfile: services/api/Containerfile}
     image: localhost/call-insights-api
+    networks: [internal]
     # api reads the scenario YAML; UI_ORIGIN, API_DB and SECRETS_DIR keep their defaults.
-    volumes: [calls-data:/data/calls, "./scenarios:/scenarios:ro,Z"]
+    volumes: [calls-data:/data/calls, "./scenarios:/scenarios:ro,z"]
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_api, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
@@ -158,8 +172,9 @@ services:
     <<: *py
     build: {context: ., dockerfile: services/scenario_runner/Containerfile}
     image: localhost/call-insights-scenario-runner
+    networks: [internal]
     # YAML from the repo; rendered WAVs go to the volume FreeSWITCH mounts at /scenarios.
-    volumes: ["./scenarios:/scenarios:ro,Z", scenarios-build:/scenarios-build]
+    volumes: ["./scenarios:/scenarios:ro,z", scenarios-build:/scenarios-build]
     environment:
       <<: *py-env
       SCENARIOS_BUILD_DIR: /scenarios-build
@@ -175,6 +190,7 @@ services:
     <<: *hardening
     build: {context: ., dockerfile: caddy/Containerfile}
     image: localhost/call-insights-ui
+    networks: [internal, edge]
     user: "10005:10005"
     environment:
       XDG_DATA_HOME: /tmp/caddy
@@ -190,9 +206,10 @@ services:
     profiles: [test]
     build: ./tests/e2e/sipp
     image: localhost/call-insights-sipp
+    networks: [internal]
     restart: "no"
     user: "10004:10004"
-    volumes: ["./tests/e2e/sipp:/sipp:ro,Z"]
+    volumes: ["./tests/e2e/sipp:/sipp:ro,z"]
     entrypoint: ["sh", "/sipp/run.sh"]
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10004", gid: "10004", mode: "0400"}
@@ -207,6 +224,18 @@ services:
       - {source: call_insights_tls_crt_rec-controller, target: rec-controller.crt, uid: "10004", gid: "10004", mode: "0400"}
       - {source: call_insights_tls_key_rec-controller, target: rec-controller.key, uid: "10004", gid: "10004", mode: "0400"}
       - {source: call_insights_esl_password, target: esl_password, uid: "10004", gid: "10004", mode: "0400"}
+
+# internal: no route out of the podman network, so no host.containers.internal either.
+# edge: only for published ports (kamailio, freeswitch media, ui) and for the services that
+# need the Mac (tap-receiver, insights-worker: host proxy, model download). podman forwards
+# host.containers.internal to the Mac's loopback, so edge containers can also reach Ollama
+# and whisper-server directly; scripts/host-check.sh prints this limit.
+networks:
+  internal:
+    internal: true
+    ipam:
+      config: [{subnet: 172.31.250.0/24}]
+  edge: {}
 
 volumes:
   recordings:

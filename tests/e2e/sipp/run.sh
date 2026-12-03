@@ -42,11 +42,17 @@ options_nocert() {
     | timeout 5 openssl s_client -quiet -connect "$K:$1" -CAfile "$SEC/ca.crt" 2>/dev/null | head -n 1 | grep 'SIP/2.0'
 }
 pw() { cat "$SEC/sip_password_$1"; }
+# TLS 1.1 with the client's security level lowered so the client really offers it: the
+# server, not the client, must refuse it with a protocol_version alert.
+tls11_refused() {
+  timeout 8 openssl s_client -connect "$1" -tls1_1 -cipher 'DEFAULT:@SECLEVEL=0' </dev/null 2>&1 \
+    | grep -qi 'alert protocol version'
+}
 
 case ${1:-basic} in
 basic)
   expect 0 "TLS 1.2 handshake to 5061" sh -c "openssl s_client -connect $K:5061 -tls1_2 -CAfile $SEC/ca.crt -verify_return_error </dev/null"
-  expect 1 "TLS 1.1 is refused" sh -c "openssl s_client -connect $K:5061 -tls1_1 -CAfile $SEC/ca.crt </dev/null"
+  expect 0 "TLS 1.1 offer gets a protocol_version alert from Kamailio" tls11_refused $K:5061
   expect 1 "no plain SIP on 5060/tcp" nc -z -w 2 $K 5060
   expect 1 "plain TCP SIP on 5061 gets nothing" sipp "$K:5061" -t t1 -sf $S/options.xml -m 1 -timeout 5s -timeout_error -nostdin
   expect 0 "REGISTER 1001 with the right password" sip 5061 api -sf $S/reg_ok.xml -key user 1001 -au 1001 -ap "$(pw 1001)"
@@ -57,6 +63,10 @@ basic)
   sed 's/sip:\[service\]@kamailio SIP/sip:[service]@127.0.0.1:5061 SIP/' $S/uac_auth.xml > /tmp/uac_local.xml
   expect 0 "authenticated INVITE to 1000@127.0.0.1:5061 is local and reaches FreeSWITCH" \
     sip 5061 api -sf /tmp/uac_local.xml -key user 1001 -s 1000 -au 1001 -ap "$(pw 1001)"
+  expect 0 "a forged in-dialog BYE with no known dialog is refused (403)" \
+    sip 5061 api -sf $S/indialog_spoof.xml -key user 1001
+  expect 0 "forged X-, P-Asserted-Identity, Remote-Party-ID, P-Preferred-Identity are stripped" \
+    sip 5061 api -sf $S/uac_spoof.xml -key user 1001 -s 1000 -au 1001 -ap "$(pw 1001)"
   expect 0 "a dev-CA cert that is not freeswitch is still challenged" sip 5061 api -sf $S/inv_challenge.xml -key user 1001 -s 1000
   expect 0 "authenticated INVITE to 1000 reaches FreeSWITCH" sip 5061 api -sf $S/uac_auth.xml -key user 1001 -s 1000 -au 1001 -ap "$(pw 1001)"
   expect 0 "FreeSWITCH cert on 5062 is trusted without digest" sip 5062 freeswitch -sf $S/uac_trusted.xml -key user gen -s 5000
@@ -74,10 +84,17 @@ basic)
   if wait $uas; then pass "2000 registered and stayed up"; else cp /tmp/uas.out /tmp/out; flunk "2000 registered and stayed up"; fi
   ;;
 brute)
-  # Positive control first, so a broken harness cannot pass the ban check.
+  # Positive control first, so a broken harness cannot pass the lockout checks.
   expect 0 "before: the right password works" sip 5061 api -sf $S/reg_ok.xml -key user 1001 -au 1001 -ap "$(pw 1001)"
   for i in 1 2 3 4 5 6; do sip 5061 api -sf $S/reg_bad.xml -key user 1001 -au 1001 -ap "wrong$i" >/dev/null 2>&1; done
-  expect 1 "after 6 bad passwords the right one is refused (IP banned)" sip 5061 api -sf $S/reg_ok.xml -key user 1001 -au 1001 -ap "$(pw 1001)"
+  expect 1 "after 6 bad passwords for 1001, 1001 is locked out" sip 5061 api -sf $S/reg_ok.xml -key user 1001 -au 1001 -ap "$(pw 1001)"
+  # All phones behind the podman port forwarder share one source IP.
+  expect 0 "2000 on the same IP still registers" sip 5061 api -sf $S/reg_ok.xml -key user 2000 -au 2000 -ap "$(pw 2000)"
+  # Guessing across many user names hits the per-IP ceiling (20 failures).
+  for u in 9001 9002 9003 9004 9005 9006 9007 9008 9009 9010 9011 9012 9013 9014 9015; do
+    sip 5061 api -sf $S/reg_bad.xml -key user $u -au $u -ap x >/dev/null 2>&1
+  done
+  expect 1 "after the per-IP ceiling, 2000 is refused too" sip 5061 api -sf $S/reg_ok.xml -key user 2000 -au 2000 -ap "$(pw 2000)"
   ;;
 flood)
   expect 0 "before: one OPTIONS is answered" sip 5061 api -sf $S/options.xml
@@ -95,12 +112,32 @@ freeswitch)
   }
   expect 0 "FreeSWITCH 5081 answers a peer with the kamailio cert" fs_options kamailio
   expect 1 "FreeSWITCH 5081 refuses another dev-CA cert" fs_options api
-  esl() {
-    (printf 'auth %s\n\n' "$(cat $SEC/esl_password)"; sleep 2) | timeout 8 openssl s_client -quiet -connect freeswitch:8022 \
-      -servername freeswitch -verify_return_error -CAfile "$SEC/ca.crt" -cert "$SEC/$1.crt" -key "$SEC/$1.key" 2>/dev/null | grep -q '+OK accepted'
+  expect 0 "TLS 1.1 offer gets a protocol_version alert from FreeSWITCH" tls11_refused freeswitch:5081
+  P=$(cat "$SEC/esl_password")
+  NOUUID=00000000-0000-0000-0000-000000000000
+  # Sends ESL commands through esl-proxy with a client cert; the transcript goes to /tmp/esl.out.
+  esl_out() {
+    ident=$1; shift
+    { for c in "$@"; do printf '%s\n\n' "$c"; sleep 1; done; } | timeout 8 openssl s_client -quiet -connect freeswitch:8022 \
+      -servername freeswitch -verify_return_error -CAfile "$SEC/ca.crt" -cert "$SEC/$ident.crt" -key "$SEC/$ident.key" \
+      >/tmp/esl.out 2>/dev/null
+    return 0
   }
-  expect 0 "ESL through esl-proxy with the rec-controller cert" esl rec-controller
-  expect 1 "ESL through esl-proxy refuses the api cert" esl api
+  denied() { grep -c 'permission denied' /tmp/esl.out; }
+  esl_rec() {
+    esl_out rec-controller "userauth rec-controller@esl:$P" "api uuid_exists $NOUUID" "api originate x" "api system id"
+    grep -q '+OK accepted' /tmp/esl.out && grep -q 'false' /tmp/esl.out && [ "$(denied)" = 2 ]
+  }
+  esl_runner() {
+    esl_out rec-controller "userauth scenario-runner@esl:$P" "api uuid_kill $NOUUID" "api audio_tap $NOUUID stop" "api system id"
+    grep -q '+OK accepted' /tmp/esl.out && grep -q 'No such channel' /tmp/esl.out && [ "$(denied)" = 2 ]
+  }
+  esl_plain() { esl_out rec-controller "auth $P"; grep -q '+OK accepted' /tmp/esl.out; }
+  esl_api_cert() { esl_out api "userauth rec-controller@esl:$P"; grep -q '+OK accepted' /tmp/esl.out; }
+  expect 0 "ESL rec-controller user: uuid_exists allowed; originate and system denied" esl_rec
+  expect 0 "ESL scenario-runner user: uuid_kill allowed; audio_tap and system denied" esl_runner
+  expect 1 "ESL plain 'auth' with the shared password is refused" esl_plain
+  expect 1 "ESL through esl-proxy refuses the api cert" esl_api_cert
   ;;
 esac
 exit $fail

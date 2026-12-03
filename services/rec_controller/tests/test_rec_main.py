@@ -75,7 +75,7 @@ def test_esl_session_logs_in_and_sends_tap_command(monkeypatch: pytest.MonkeyPat
         server.close()
 
     asyncio.run(main())
-    assert received[0] == "auth pw"
+    assert received[0] == "userauth rec-controller@esl:pw"
     assert received[2] == "bgapi audio_tap x start y {}"
     assert handled == [{"Event-Name": "CHANNEL_ANSWER"}]
 

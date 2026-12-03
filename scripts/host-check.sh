@@ -56,4 +56,10 @@ if run uv --version >/dev/null; then ok "uv"; else miss "uv"; fi
 nv=$(run node --version | sed -n 's/^v\([0-9]*\)\..*/\1/p')
 if [ -n "$nv" ] && [ "$nv" -ge 24 ]; then ok "node $nv"; else miss "node 24 or newer"; fi
 
+# Not a check: a limit of the design that binding to 127.0.0.1 does not remove.
+echo "note edge-network containers can reach Ollama (11434) and whisper-server (8178) directly:"
+echo "     podman forwards host.containers.internal to this Mac's loopback, so binding to 127.0.0.1"
+echo "     does not keep kamailio, freeswitch, ui, tap-receiver or insights-worker out; only the"
+echo "     internal-only services (api, rec-controller, scenario-runner) cannot reach them."
+
 exit $missing

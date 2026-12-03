@@ -21,6 +21,9 @@ SUBSCRIBE = "event json CHANNEL_ANSWER RECORD_STOP CHANNEL_HANGUP_COMPLETE BACKG
 )
 
 
+ESL_USER = "rec-controller@esl"
+
+
 class EslError(Exception):
     pass
 
@@ -69,7 +72,8 @@ async def login(reader: asyncio.StreamReader, writer: Writer, password: str) -> 
     headers, _ = await read_message(reader)
     if headers.get("Content-Type") != "auth/request":
         raise EslError("no auth request (connection refused by ACL?)")
-    await _command(reader, writer, f"auth {password}")
+    # ESL user with an API and event allow-list (freeswitch/conf/directory/esl.xml).
+    await _command(reader, writer, f"userauth {ESL_USER}:{password}")
     await _command(reader, writer, SUBSCRIBE)
 
 

@@ -136,7 +136,7 @@ async def originate_scenario(
         ]
     )
     originate = (
-        f"bgapi originate {{{variables}}}sofia/generator/5000@kamailio:5061;transport=tls "
+        f"bgapi originate {{{variables}}}sofia/generator/5000@kamailio:5062;transport=tls "
         f"&playback({playback})"
     )
     try:
@@ -146,7 +146,8 @@ async def originate_scenario(
             try:
                 if (await conn._next())[0].get("Content-Type") != "auth/request":
                     raise EslError("no auth request")
-                await conn.command(f"auth {password}")
+                # ESL user with an API allow-list (freeswitch/conf/directory/esl.xml).
+                await conn.command(f"userauth scenario-runner@esl:{password}")
                 await conn.command("event plain CHANNEL_ANSWER BACKGROUND_JOB")
                 try:
                     job = (await conn.command(originate)).get("Job-UUID", "")

@@ -37,7 +37,7 @@ def test_login_authenticates_then_subscribes() -> None:
     async def main() -> None:
         w = Writer()
         await login(reader(AUTH, OK, OK), w, "pw")
-        assert w.sent == f"auth pw\n\n{SUBSCRIBE}\n\n".encode()
+        assert w.sent == f"userauth rec-controller@esl:pw\n\n{SUBSCRIBE}\n\n".encode()
         assert SUBSCRIBE.startswith("event json CHANNEL_ANSWER RECORD_STOP CHANNEL_HANGUP_COMPLETE ")
         custom = SUBSCRIBE.split(" CUSTOM ")[1].split()
         assert "audio_tap::connect_failed" in custom and all("*" not in c for c in custom)

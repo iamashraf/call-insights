@@ -118,9 +118,23 @@ e2e-freeswitch: prompts
 	$(COMPOSE) up -d kamailio freeswitch esl-proxy
 	sleep 20
 	$(COMPOSE) --profile test run --rm sipp freeswitch; s=$$?; \
+	$(PODMAN) exec call-insights_freeswitch_1 sh -c 'p=$$(cat /run/freeswitch/esl_admin) && \
+	  fs_cli -H 127.0.0.1 -P 8021 -p "$$p" -x "show api" > /tmp/api.txt && fs_cli -H 127.0.0.1 -P 8021 -p "$$p" -x "show application" > /tmp/app.txt && \
+	  grep -q "^uuid_exists," /tmp/api.txt && grep -q "^playback," /tmp/app.txt && \
+	  ! grep -Eq "^(system|bg_system|spawn|bg_spawn|spawn_stream)," /tmp/api.txt && ! grep -Eq "^(system|bgsystem)," /tmp/app.txt' \
+	  && echo "ok   system/spawn API commands and system/bgsystem apps are not registered" \
+	  || { echo "FAIL system commands are registered (or fs_cli failed)"; s=1; }; \
 	$(RUN) --user 10001:10001 -v call-insights_recordings:/recordings --entrypoint sh localhost/call-insights-sipp -c \
 	  'f=$$(ls /recordings/*.wav | head -n 1) && cat "$$f" >/dev/null && mv "$$f" "$$f.moved" && echo "ok   UID 10001 reads and moves $$f"' \
 	  || { echo "FAIL UID 10001 reads and moves a recording"; s=1; }; \
+	$(RUN) --network call-insights_internal --entrypoint sh localhost/call-insights-sipp -c \
+	  'for t in host.containers.internal:11434 host.containers.internal:8178 192.168.127.254:11434 1.1.1.1:443; do \
+	     nc -z -w 3 $${t%:*} $${t#*:} 2>/dev/null && { echo "reached $$t"; exit 1; }; done; exit 0' \
+	  && echo "ok   internal network reaches neither the Mac (Ollama, whisper) nor the internet" \
+	  || { echo "FAIL internal network has a route out"; s=1; }; \
+	$(RUN) --network call-insights_edge --entrypoint sh localhost/call-insights-sipp -c 'nc -z -w 3 host.containers.internal 11434' \
+	  && echo "note edge network reaches Ollama on the Mac directly (known limit, see host-check)" \
+	  || echo "note edge network did not reach Ollama on 11434 (not running?)"; \
 	$(PODMAN) rm -f -t 2 call-insights_esl-proxy_1 call-insights_freeswitch_1 call-insights_kamailio_1 >/dev/null; exit $$s
 
 # podman-compose down can hang on this machine; remove the two containers directly.
@@ -159,11 +173,13 @@ trivy:
 	    --input /in/img.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 || exit 1; \
 	  rm -f "$$d/img.tar"; done
 
-# Live TLS checks against the running stack (make up first).
+# Live TLS checks against the running stack (make up first). TLS 1.1 is offered with the
+# client's security level at 0, so a refusal must come from the server (protocol_version alert).
 tls-check:
 	$(RUN) --network host --entrypoint sh localhost/call-insights-sipp -c '\
 	  for p in 5061 8443; do \
-	    openssl s_client -connect 127.0.0.1:$$p -tls1_1 </dev/null >/dev/null 2>&1 && { echo "FAIL $$p accepts TLS 1.1"; exit 1; }; \
+	    openssl s_client -connect 127.0.0.1:$$p -tls1_1 -cipher "DEFAULT:@SECLEVEL=0" </dev/null 2>&1 | grep -qi "alert protocol version" \
+	      || { echo "FAIL $$p: no protocol_version alert for TLS 1.1"; exit 1; }; \
 	    openssl s_client -connect 127.0.0.1:$$p -tls1_2 </dev/null >/dev/null 2>&1 || { echo "FAIL $$p: no TLS 1.2"; exit 1; }; \
 	    echo "ok   $$p: TLS 1.2+ only"; done'
 
