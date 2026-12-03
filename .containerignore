@@ -1,0 +1,11 @@
+# Allow list for builds from the repo root (services/*, nginx). Keeps the Mac's node_modules from
+# overwriting the lockfile install, and worktrees and secrets out of the build context.
+*
+!pyproject.toml
+!uv.lock
+!services/
+!ui/
+!nginx/
+ui/node_modules
+ui/dist
+**/__pycache__
