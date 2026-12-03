@@ -122,10 +122,9 @@ def ctx(cert: str | None, *, version: ssl.TLSVersion | None = None, ciphers: str
     return c
 
 
-def connect(addr, cert, timeout, **tls) -> http.client.HTTPSConnection:
+def connect(addr, c: ssl.SSLContext, timeout) -> http.client.HTTPSConnection:
     """addr is (ip, port, name): the name is the SNI and Host, as the real clients send."""
     ip, port, name = addr
-    c = ctx(cert, **tls)
     conn = http.client.HTTPSConnection(name, port, context=c, timeout=timeout)
     conn.sock = c.wrap_socket(socket.create_connection((ip, port), timeout), server_hostname=name)
     return conn
@@ -133,9 +132,9 @@ def connect(addr, cert, timeout, **tls) -> http.client.HTTPSConnection:
 
 def request(addr, cert, method, path, body=None, headers=None, timeout=10, **tls):
     """(status, headers, body) or (None, None, error) when there is no HTTP response."""
-    conn = None
+    c, conn = ctx(cert, **tls), None  # a missing cert file must fail the run, not look refused
     try:
-        conn = connect(addr, cert, timeout, **tls)
+        conn = connect(addr, c, timeout)
         conn.request(method, path, body=body, headers=headers or {})
         r = conn.getresponse()
         return r.status, r.headers, r.read()
@@ -158,7 +157,7 @@ def tls_checks(addr, cert) -> None:
 
 
 def streams(addr, cert, path) -> None:
-    conn = connect(addr, cert, 15)
+    conn = connect(addr, ctx(cert), 15)
     t0 = time.monotonic()
     conn.request("GET", path)
     r = conn.getresponse()
@@ -292,7 +291,7 @@ def ui() -> None:
 
 def ui_wrong_ca() -> None:
     s, h, b = request(("ui", 8443, "ui"), None, "GET", "/api/x")
-    check("api cert from another CA: 502", s == 502, (s, b[:80]))
+    check("api cert rejected: 502", s == 502, (s, b[:80]))
 
 
 def ui_recreated() -> None:
