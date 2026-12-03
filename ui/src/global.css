@@ -1,0 +1,37 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: #1a1a1a;
+  background: #f6f6f4;
+}
+body {
+  margin: 0;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #fff;
+}
+th,
+td {
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid #ddd;
+}
+a {
+  color: #0b57a4;
+}
+button,
+input {
+  font: inherit;
+  padding: 0.4rem 0.8rem;
+}
+:focus-visible {
+  outline: 3px solid #0b57a4;
+  outline-offset: 2px;
+}
+audio {
+  width: 100%;
+}
