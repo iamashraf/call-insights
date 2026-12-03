@@ -88,7 +88,7 @@ test-infra:
 
 test-py:
 	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv -e UV_PROJECT_ENVIRONMENT=/tmp/venv --tmpfs /tmp:exec $(UV_IMG) \
-	  sh -c 'uv sync --frozen --all-packages && uv run --frozen pytest -q services'
+	  sh -c 'uv sync --frozen --all-packages && uv run --frozen pytest -q -p no:cacheprovider services tests/test_contracts.py'
 
 test-ui:
 	$(RUN) -v "$(CURDIR)/ui:/ui:ro,Z" --tmpfs /tmp:exec $(NODE_IMG) \
