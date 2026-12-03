@@ -53,7 +53,7 @@ class Segment(Protocol):
 
 
 Transcribe = Callable[[bytes], Awaitable[Sequence[Segment]]]
-Classify = Callable[[bytes], tuple[str, float]]
+Classify = Callable[[bytes], Awaitable[tuple[str, float]]]
 ChatJson = Callable[[list[dict[str, str]], type[BaseModel]], Awaitable[BaseModel]]
 Redact = Callable[[str], str]
 Post = Callable[[str, str, dict[str, Any]], Awaitable[None]]
@@ -266,7 +266,7 @@ class LiveCall:
 
     async def _score(self, turn_id: int, pcm: bytes) -> None:
         async with asyncio.timeout(self._deps.stage_timeout):
-            tone, confidence = await asyncio.to_thread(self._deps.classify, pcm)
+            tone, confidence = await self._deps.classify(pcm)
         reply = await self._chat(_SENTIMENT_PROMPT, self._turns[-CONTEXT_TURNS:], SentimentReply)
         await self._post(
             "turn_scored",

@@ -1,54 +1,85 @@
-"""Wiring check against fake `insights` modules shaped like the signatures assumed from CONTRACTS.md."""
+"""Wiring checks against the real `insights` package."""
 
 import asyncio
 import json
+import os
+import signal
 import ssl
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType
-from typing import Any
 
 import httpx
 import pytest
-from tap_fakes import UUID, FakeStorage, call_prefix
+import trustme
+from insights import clients, tone, vad
+from insights import logging as insights_logging
+from tap_fakes import UUID
 from tap_receiver import __main__ as app
 from tap_receiver.events import EventPoster
 
 
-def fake_insights(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
-    def context(*, ca: Path, cert: Path, key: Path) -> ssl.SSLContext:
-        return ssl.create_default_context()
-
-    modules: dict[str, dict[str, Any]] = {
-        "storage": {"LocalStorage": lambda path: FakeStorage(path), "call_prefix": call_prefix},
-        "logging": {"setup": lambda service: None},
-        "tls": {"server_context": context, "client_context": context},
-        "clients": {"transcribe": None, "chat_json": None},
-        "tone": {"classify": None},
-        "vad": {"Segmenter": object},
-        "redact": {"redact": lambda text: "redacted"},
-    }
-    for name, attrs in modules.items():
-        module = ModuleType(f"insights.{name}")
-        module.__dict__.update(attrs)
-        monkeypatch.setitem(sys.modules, f"insights.{name}", module)
+def secrets(root: Path, bearer: str = "secret\n") -> Path:
+    ca = trustme.CA()
+    ca.cert_pem.write_to_path(root / "ca.crt")
+    leaf = ca.issue_cert("tap-receiver")
+    leaf.cert_chain_pems[0].write_to_path(root / "tls.crt")
+    leaf.private_key_pem.write_to_path(root / "tls.key")
+    (root / "audio_tap_token").write_text(bearer)
+    return root
 
 
-def test_build_reads_secrets_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    fake_insights(monkeypatch, tmp_path)
-    (tmp_path / "audio_tap_token").write_text("secret\n")
+def test_build_wires_insights(tmp_path: Path) -> None:
     env = {"DATA_DIR": str(tmp_path), "API_INTERNAL_URL": "https://api:8200", "LIVE_MAX_CALLS": "3"}
-    tap, analyzer, ssl_context = app.build(env, tmp_path)
+    _, analyzer, ssl_context = app.build(env, secrets(tmp_path))
     assert analyzer.max_calls == 3
-    assert analyzer.redact("x") == "redacted"
+    assert analyzer.classify is tone.classify_async
+    assert analyzer.transcribe is clients.transcribe
+    assert analyzer.segmenter is vad.Segmenter
+    assert ssl_context.verify_mode == ssl.CERT_REQUIRED
 
 
-def test_empty_token_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    fake_insights(monkeypatch, tmp_path)
-    (tmp_path / "audio_tap_token").write_text("\n")
+def test_empty_token_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
-        app.build({"API_INTERNAL_URL": "https://api:8200"}, tmp_path)
+        app.build({"API_INTERNAL_URL": "https://api:8200"}, secrets(tmp_path, "\n"))
+
+
+@pytest.mark.parametrize("loads", [True, False])
+def test_tone_is_warmed_at_start_without_holding_back_taps(
+    monkeypatch: pytest.MonkeyPatch, loads: bool
+) -> None:
+    """The model takes minutes to load: the tap port must be open first, and a failure is not fatal."""
+    order: list[str] = []
+
+    class Tap:
+        async def recover(self, root: Path) -> None:
+            order.append("recover")
+
+        async def serve(self, host: str | None, port: int, ssl_context: object) -> None:
+            order.append("serve")
+
+        async def close(self) -> None:
+            order.append("close")
+
+    class Analyzer:
+        async def close(self) -> None:
+            pass
+
+    async def warm() -> None:
+        order.append("warm")
+        asyncio.get_running_loop().call_later(0.05, os.kill, os.getpid(), signal.SIGTERM)
+        if not loads:
+            raise ImportError("no funasr")
+
+    monkeypatch.setattr(app, "build", lambda env, secrets: (Tap(), Analyzer(), None))
+    monkeypatch.setattr(insights_logging, "setup", lambda service: None)
+    monkeypatch.setattr(tone, "warm", warm)
+
+    async def main() -> None:
+        async with asyncio.timeout(5):
+            await app.main()
+
+    asyncio.run(main())
+    assert order == ["recover", "serve", "warm", "close"]
 
 
 def test_event_post_shape_and_failures_swallowed() -> None:

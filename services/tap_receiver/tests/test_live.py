@@ -64,7 +64,7 @@ class Fakes:
             await asyncio.Event().wait()
         return [SimpleNamespace(text=self.text)]
 
-    def classify(self, pcm16k: bytes) -> tuple[str, float]:
+    async def classify(self, pcm16k: bytes) -> tuple[str, float]:
         return "angry", 0.9
 
     async def chat_json(self, messages: list[dict[str, str]], schema: type[BaseModel]) -> BaseModel:

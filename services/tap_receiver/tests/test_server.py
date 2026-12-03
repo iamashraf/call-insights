@@ -312,7 +312,7 @@ def test_hung_live_pipeline_leaves_wav_complete(storage: FakeStorage) -> None:
     analyzer = LiveAnalyzer(
         Segmenter,
         hang,
-        lambda pcm: ("neutral", 1.0),
+        hang,
         hang,
         str,
         hang,
