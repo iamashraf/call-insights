@@ -1,4 +1,4 @@
-# Host TLS proxy on the Mac (Caddy 2.10), in front of Ollama and whisper-server.
+# Host TLS proxy on the Mac (Caddy 2.11), in front of Ollama and whisper-server.
 # Run from the repo root: make host-proxy. Certs come from pki/dev-ca.sh (secrets/host-proxy/).
 # Only clients with a dev-CA cert for tap-receiver or insights-worker get through.
 # Containers reach it at host.containers.internal:9443, which the podman machine

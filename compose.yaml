@@ -83,7 +83,7 @@ services:
   # mTLS front for ESL. Shares FreeSWITCH's network namespace so ESL stays on 127.0.0.1.
   esl-proxy:
     <<: *hardening
-    image: docker.io/ghostunnel/ghostunnel:v1.8.4@sha256:ddd258176f941ddd12547cf40beb5d1c98f1b432b838a9d07b5db9a0f630aa0d
+    image: docker.io/ghostunnel/ghostunnel:v1.11.5-distroless@sha256:a3199c5d87b90ebcaf83ac03ae4ae0c229e41118b6fc7ec5a7a4deb38ec6f0a4
     network_mode: "service:freeswitch"
     depends_on: [freeswitch]
     user: "10006:10006"

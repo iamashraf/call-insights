@@ -9,7 +9,9 @@ RUN uv sync --frozen --no-dev --no-editable --package scenario_runner --extra pi
 
 # Same Python as the build stage (the uv image is built on python:3.12-slim-trixie).
 FROM docker.io/library/python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
-RUN groupadd -g 10001 app && useradd -u 10001 -g 10001 -M -d /nonexistent -s /usr/sbin/nologin app
+# upgrade: security fixes published after the pinned base image was built.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
+ && groupadd -g 10001 app && useradd -u 10001 -g 10001 -M -d /nonexistent -s /usr/sbin/nologin app
 COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # Voices for the scenarios (A2 report). Fetched from the Piper voices repo at build time.

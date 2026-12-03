@@ -13,7 +13,7 @@ FROM fs AS tap-on
 ARG MOD_AUDIO_TAP_REF
 # Build stages run as root; the runtime stage sets a non-root user.
 # hadolint ignore=DL3002
-USER root
+USER 0
 WORKDIR /src
 # "audiotap" is a named build context (compose additional_contexts), not a stage.
 # hadolint ignore=DL3022
@@ -23,7 +23,7 @@ RUN echo "mod_audio_tap ${MOD_AUDIO_TAP_REF}" \
 
 FROM fs AS tap-off
 # hadolint ignore=DL3002
-USER root
+USER 0
 RUN mkdir -p /out
 
 # A stage chosen by build arg, not an image.
@@ -33,7 +33,8 @@ FROM tap-${AUDIO_TAP} AS tap
 # Runtime: the base's libraries without its compilers. The package list matches the
 # runtime stage in mod_audio_tap's Containerfile.
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# upgrade: security fixes published after the pinned base image was built.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
       ca-certificates libcurl4t64 libedit2 libjpeg62-turbo libminiupnpc18 libnatpmp1t64 libpcre2-8-0 libsndfile1 \
       libspeex1 libspeexdsp1 libsqlite3-0 libssl3t64 libtiff6 libuuid1 zlib1g \
  && rm -rf /var/lib/apt/lists/* \
