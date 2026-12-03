@@ -52,9 +52,8 @@ esac
 
 if run python3.12 --version >/dev/null; then ok "python 3.12"; else miss "python 3.12"; fi
 if run uv --version >/dev/null; then ok "uv"; else miss "uv"; fi
-case "$(run node --version)" in
-  v22.*) ok "node 22";;
-  *) miss "node 22";;
-esac
+# ui/package.json needs Node 24 or newer.
+nv=$(run node --version | sed -n 's/^v\([0-9]*\)\..*/\1/p')
+if [ -n "$nv" ] && [ "$nv" -ge 24 ]; then ok "node $nv"; else miss "node 24 or newer"; fi
 
 exit $missing

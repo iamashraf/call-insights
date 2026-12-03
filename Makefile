@@ -10,7 +10,7 @@ KTEST = $(COMPOSE) -f compose.yaml -f tests/e2e/compose.kamailio.yaml --profile 
 
 # Tool images, pinned by digest.
 UV_IMG       = ghcr.io/astral-sh/uv:python3.12-trixie-slim@sha256:e887a80d56c5de4f852a9e3af036fb659f5bdf8d630f78bbd946ebcaa56719e0
-NODE_IMG     = docker.io/library/node:22-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6
+NODE_IMG     = docker.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
 GITLEAKS_IMG = docker.io/zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
 TRIVY_IMG    = docker.io/aquasec/trivy:0.67.2@sha256:e2b22eac59c02003d8749f5b8d9bd073b62e30fefaef5b7c8371204e0a4b0c08
 HADOLINT_IMG = docker.io/hadolint/hadolint:v2.14.0@sha256:27086352fd5e1907ea2b934eb1023f217c5ae087992eb59fde121dce9c9ff21e
@@ -78,6 +78,9 @@ test-infra:
 	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
 	$(RUN) --network none $(SRC) --entrypoint sh localhost/call-insights-kamailio tests/e2e/test_kamailio_provision.sh
 	sh tests/e2e/test_host_check.sh
+	$(RUN) --network none $(SRC) docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
+	  sh tests/e2e/test_freeswitch_entrypoint.sh
+	PODMAN="$(PODMAN)" CADDY_IMG=$(CADDY_IMG) sh tests/e2e/test_host_proxy.sh
 	$(RUN) --network none $(SRC) --tmpfs /run/kamailio:mode=1777 -e HOST_LAN_IP=192.0.2.1 -e SECRETS_DIR=/tmp/s \
 	  --entrypoint sh localhost/call-insights-kamailio -c 'mkdir -p /tmp/s && printf pw > /tmp/s/sip_password_1001 && \
 	  sh kamailio/provision.sh && kamailio -c -f /etc/kamailio/kamailio.cfg 2>&1 | grep -q "Config file ok"' && echo "ok   kamailio.cfg parses"
@@ -95,8 +98,11 @@ e2e: e2e-kamailio
 
 # Kamailio routing, auth and limits, with SIPp and a SIPp stand-in for FreeSWITCH.
 e2e-kamailio:
-	$(KTEST) up -d --build kamailio fake-freeswitch
-	sleep 3
+	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
+	$(PODMAN) build -q -t localhost/call-insights-sipp tests/e2e/sipp >/dev/null
+	$(KTEST) up -d kamailio fake-freeswitch
+	@# Fail fast instead of letting a crash-looping container sit behind its restart policy.
+	sleep 5; $(PODMAN) logs call-insights_kamailio_1 2>&1 | grep -qE 'provision: [0-9]+ SIP users' || { $(PODMAN) logs call-insights_kamailio_1; $(KTEST) down; exit 1; }
 	$(KTEST) run --rm sipp basic; s1=$$?; \
 	$(KTEST) run --rm sipp brute; s2=$$?; \
 	$(KTEST) run --rm sipp flood; s3=$$?; \

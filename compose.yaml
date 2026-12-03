@@ -42,7 +42,7 @@ services:
     build: ./kamailio
     image: localhost/call-insights-kamailio
     user: "10003:10003"
-    tmpfs: [/tmp, /run/kamailio]
+    tmpfs: [/tmp, "/run/kamailio:U,mode=0700"]   # U: owned by the container user
     environment:
       HOST_LAN_IP: ${HOST_LAN_IP:?set HOST_LAN_IP in .env}
     ports: ["5061:5061/tcp"]
@@ -66,7 +66,7 @@ services:
     stdin_open: true   # FreeSWITCH runs with -c (console logging); keep stdin open so it never sees EOF
     # Own UID, shared group 10001 so the Python services can read and move recordings.
     user: "10002:10001"
-    tmpfs: [/tmp, /run/freeswitch]
+    tmpfs: [/tmp, "/run/freeswitch:U,mode=0700"]
     environment:
       HOST_LAN_IP: ${HOST_LAN_IP:?set HOST_LAN_IP in .env}
     ports: ["16384-16484:16384-16484/udp"]

@@ -25,7 +25,7 @@ stub good 'echo "whisper-server -m /m/ggml-large-v3-turbo.bin --host 127.0.0.1 -
 stub good 'echo v2.10.0' caddy
 stub good 'echo "Python 3.12.8"' python3.12
 stub good 'echo "uv 0.9.0"' uv
-stub good 'echo v22.11.0' node
+stub good 'echo v24.11.0' node
 
 # "bad": tools missing, ollama on all interfaces, FileVault off, small machine, old node
 stub bad 'case "$*" in
