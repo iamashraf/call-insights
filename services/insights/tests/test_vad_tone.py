@@ -1,4 +1,6 @@
+import asyncio
 import sys
+import threading
 import types
 
 import pytest
@@ -71,3 +73,46 @@ def test_tone_maps_labels(monkeypatch: pytest.MonkeyPatch) -> None:
     model.scores = [0.0, 0.1, 0.9]
     assert tone.classify(b"\0\0") == ("unknown", 0.9)
     assert tone.classify(b"") == ("unknown", 0.0)
+
+
+def test_classify_async_uses_its_own_single_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    threads: list[str] = []
+
+    def fake(pcm: bytes) -> tuple[str, float]:
+        threads.append(threading.current_thread().name)
+        return "neutral", 1.0
+
+    monkeypatch.setattr(tone, "classify", fake)
+    monkeypatch.setattr(tone, "_model", lambda: threads.append(threading.current_thread().name))
+
+    async def main() -> None:
+        await tone.warm()
+        assert await asyncio.gather(*(tone.classify_async(b"x") for _ in range(3))) == [("neutral", 1.0)] * 3
+
+    asyncio.run(main())
+    assert len(set(threads)) == 1 and threads[0].startswith("tone") and len(threads) == 4
+
+
+def test_queued_tone_calls_leave_the_default_executor_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+    ran: list[bytes] = []
+
+    def slow(pcm: bytes) -> tuple[str, float]:
+        ran.append(pcm)
+        release.wait(5)
+        return "neutral", 1.0
+
+    monkeypatch.setattr(tone, "classify", slow)
+
+    async def main() -> None:
+        first = asyncio.create_task(tone.classify_async(b"1"))
+        await asyncio.sleep(0)  # let it take the tone thread first
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(tone.classify_async(b"2"), 0.1)  # a caller gives up while queued
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: 1), 1) == 1
+        release.set()
+        await first
+        await tone.classify_async(b"3")
+
+    asyncio.run(main())
+    assert ran == [b"1", b"3"]  # the abandoned call never runs

@@ -1,9 +1,14 @@
+import ssl
+import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
-from insights import tls
-from scenario_runner import esl, render, runner
+from insights import logging, tls
+from scenario_runner import __main__, esl, render, runner
 from scenario_runner.app import app
 
 SCENARIOS = Path(__file__).parents[3] / "scenarios"
@@ -57,3 +62,32 @@ def test_switch_failure_is_502(env: list[str], monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(esl, "originate_scenario", fail)
     assert TestClient(app).post("/run/ivr-loop").status_code == 502
+
+
+@pytest.mark.parametrize("what", ["secret", "directory", "piper"])
+def test_setup_faults_are_not_reported_as_unknown_scenario(
+    env: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, what: str
+) -> None:
+    def no_piper(*a: object, **k: object) -> None:
+        raise subprocess.CalledProcessError(1, ["python", "-m", "piper"])
+
+    if what == "secret":
+        monkeypatch.setattr(runner, "ESL_PASSWORD_FILE", tmp_path / "absent")
+    elif what == "directory":
+        monkeypatch.setenv("SCENARIOS_DIR", str(tmp_path / "absent"))
+    else:
+        monkeypatch.setattr(render, "render", no_piper)
+    response = TestClient(app).post("/run/ivr-loop")
+    assert response.status_code == 500
+    assert response.json() == {"detail": "scenario runner is misconfigured"}
+
+
+def test_entrypoint_only_admits_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(sys, "argv", ["scenario_runner", "serve"])
+    monkeypatch.setattr(logging, "setup", lambda service: None)
+    monkeypatch.setattr(tls, "allowlist_protocol", lambda names: ("allow", frozenset(names)))
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw))
+    __main__.main()
+    assert seen["http"] == ("allow", {"api"})
+    assert seen["ssl_cert_reqs"] == ssl.CERT_REQUIRED

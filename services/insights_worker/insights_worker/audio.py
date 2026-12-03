@@ -7,6 +7,7 @@ import numpy as np
 
 RATE = 16000
 MAX_SECONDS = 3600  # the file is input: bound memory use
+MAX_BYTES = MAX_SECONDS * 48000 * 4 + 65536  # largest accepted WAV, checked before reading
 
 
 def _to_16k(x: np.ndarray, rate: int) -> bytes:

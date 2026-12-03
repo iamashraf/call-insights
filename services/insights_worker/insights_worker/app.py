@@ -11,12 +11,12 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI
-from insights import tls
+from insights import tls, tone
 from insights.schemas import CallUuid, Event, Insights, Metadata
 from insights.storage import UUID_RE, Storage
 from pydantic import BaseModel, ConfigDict
 
-from insights_worker import pipeline
+from insights_worker import audio, pipeline
 
 log = logging.getLogger(__name__)
 _CALL_KEY = re.compile(rf"(\d{{4}}/\d\d/\d\d/({UUID_RE.pattern}))/metadata\.json")
@@ -59,14 +59,18 @@ class Worker:
             self._queued.add(uuid)
             self.queue.put_nowait(uuid)
 
-    def requeue_unfinished(self) -> None:
-        keys = set(self.storage.list(""))
+    async def requeue_unfinished(self) -> None:
+        keys = set(await asyncio.to_thread(self.storage.list, ""))
         for key in sorted(keys):
             if (m := _CALL_KEY.fullmatch(key)) and f"{m[1]}/insights.json" not in keys:
                 self.submit(m[2])
 
     async def run(self) -> None:
         """One job at a time, so the Mac's GPU is not overloaded."""
+        try:
+            await tone.warm()
+        except Exception:
+            log.exception("tone model warm-up failed")  # each job retries the load
         while True:
             uuid = await self.queue.get()
             self._queued.discard(uuid)  # a new POST while processing reruns it
@@ -80,7 +84,8 @@ class Worker:
     async def process(self, uuid: str) -> None:
         try:
             prefix, result = await self._analyze(uuid)
-            self.storage.put(f"{prefix}/insights.json", result.model_dump_json(indent=2).encode())
+            body = result.model_dump_json(indent=2).encode()
+            await asyncio.to_thread(self.storage.put, f"{prefix}/insights.json", body)
         except Exception as exc:
             log.exception("analysis failed", extra={"call_uuid": uuid})
             await self._event("insights_failed", uuid, {"reason": type(exc).__name__})
@@ -102,17 +107,21 @@ class Worker:
         log.info("insights ready in %d ms", result.processing_ms, extra={"call_uuid": uuid})
 
     async def _analyze(self, uuid: str) -> tuple[str, Insights]:
-        for key in self.storage.list(""):
+        for key in await asyncio.to_thread(self.storage.list, ""):
             if (m := _CALL_KEY.fullmatch(key)) and m[2] == uuid:
                 break
         else:
             raise FileNotFoundError("no call folder")
         prefix = m[1]
-        meta = Metadata.model_validate_json(self.storage.get(key))
+        meta = Metadata.model_validate_json(await asyncio.to_thread(self.storage.get, key))
         if meta.call_uuid != uuid:
             raise ValueError("metadata uuid does not match its folder")
         # The baseline recording alone triggers analysis; tap audio is never needed.
-        baseline = self.storage.get(f"{prefix}/baseline-stereo.wav")
+        recording = f"{prefix}/baseline-stereo.wav"
+        size = (await asyncio.to_thread(self.storage.path(recording).stat)).st_size
+        if size > audio.MAX_BYTES:
+            raise ValueError("recording too large")
+        baseline = await asyncio.to_thread(self.storage.get, recording)
         return prefix, await pipeline.analyze(meta, baseline)
 
     async def _event(self, type_: str, uuid: str, data: dict[str, Any]) -> None:
@@ -136,7 +145,7 @@ class Worker:
 def create_app(worker: Worker) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        worker.requeue_unfinished()
+        await worker.requeue_unfinished()
         task = asyncio.create_task(worker.run())
         yield
         task.cancel()

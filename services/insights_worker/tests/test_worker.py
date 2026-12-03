@@ -1,6 +1,8 @@
 import asyncio
 import io
 import json
+import ssl
+import threading
 import wave
 from pathlib import Path
 from typing import Any
@@ -8,12 +10,13 @@ from typing import Any
 import httpx
 import numpy as np
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
-from insights import clients, tone
+from insights import clients, logging, tls, tone
 from insights.clients import Segment
 from insights.schemas import Insights
 from insights.storage import LocalStorage
-from insights_worker import audio, pipeline
+from insights_worker import __main__, audio, pipeline
 from insights_worker.app import Worker, create_app
 from pydantic import BaseModel
 
@@ -110,6 +113,7 @@ class Fakes:
         monkeypatch.setattr(clients, "transcribe", transcribe)
         monkeypatch.setattr(clients, "chat_json", chat_json)
         monkeypatch.setattr(tone, "classify", lambda pcm: ("angry", 0.9))
+        monkeypatch.setattr(tone, "_model", lambda: None)
         monkeypatch.setenv("OLLAMA_MODEL", "test-llm")
 
 
@@ -241,7 +245,7 @@ def test_startup_requeues_unfinished_calls(tmp_path: Path) -> None:
     w.storage.put(f"2026/12/01/{done}/metadata.json", b"{}")
     w.storage.put(f"2026/12/01/{done}/insights.json", b"{}")
     w.storage.put("junk/metadata.json", b"{}")
-    w.requeue_unfinished()
+    asyncio.run(w.requeue_unfinished())
     assert w.queue.qsize() == 1 and w.queue.get_nowait() == UUID
 
 
@@ -258,3 +262,83 @@ def test_jobs_endpoint(tmp_path: Path, fakes: Fakes) -> None:
         http.portal.call(w.queue.join)
     assert [r[0] for r in api.requests] == ["PUT", "POST"]
     assert http.get("/docs").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "text", ["(laughs) I want a refund (sighs)", "[inaudible] cancel it [BLANK_AUDIO]", "*sigh* fine *click*"]
+)
+def test_speech_between_markers_is_kept(fakes: Fakes, text: str) -> None:
+    fakes.caller, fakes.agent = [Segment(start=0, end=2, text=text)], []
+    assert [t.text for t in _analyze().turns] == [text]
+
+
+@pytest.mark.parametrize("text", ["", " [BLANK_AUDIO] ", "(music)", "*sighs*"])
+def test_single_marker_is_dropped(fakes: Fakes, text: str) -> None:
+    fakes.caller, fakes.agent = [Segment(start=0, end=2, text=text)], []
+    assert _analyze().turns == []
+
+
+def test_oversized_recording_is_refused_before_reading(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    read: list[str] = []
+    real_get = w.storage.get
+
+    def get(key: str) -> bytes:
+        read.append(key)
+        return real_get(key)
+
+    monkeypatch.setattr(w.storage, "get", get)
+    monkeypatch.setattr(audio, "MAX_BYTES", 1000)
+    asyncio.run(w.process(UUID))
+    assert read == [f"{PREFIX}/metadata.json"]
+    assert api.requests[0][2]["data"] == {"reason": "ValueError"}
+
+
+def test_file_io_runs_off_the_event_loop(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    on_loop: list[str] = []
+
+    def spy(name: str) -> None:
+        real = getattr(w.storage, name)
+
+        def call(*args: object) -> object:
+            if threading.current_thread() is threading.main_thread():
+                on_loop.append(name)
+            return real(*args)
+
+        monkeypatch.setattr(w.storage, name, call)
+
+    for name in ("list", "get", "put"):
+        spy(name)
+
+    async def main() -> None:
+        await w.requeue_unfinished()
+        await w.process(UUID)
+
+    asyncio.run(main())
+    assert on_loop == [] and f"{PREFIX}/insights.json" in LocalStorage(tmp_path).list("")
+
+
+def test_tone_model_is_warmed_before_the_first_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    warmed = threading.Event()
+    monkeypatch.setattr(tone, "_model", warmed.set)
+    with TestClient(create_app(_worker(tmp_path, Api()))):
+        assert warmed.wait(5)
+
+
+def test_entrypoint_only_admits_rec_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(logging, "setup", lambda service: None)
+    monkeypatch.setattr(tls, "allowlist_protocol", lambda names: ("allow", frozenset(names)))
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw))
+    __main__.main()
+    assert seen["http"] == ("allow", {"rec-controller"})
+    assert seen["ssl_cert_reqs"] == ssl.CERT_REQUIRED

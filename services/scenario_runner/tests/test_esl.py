@@ -32,7 +32,8 @@ def reply(text: str) -> bytes:
 
 
 class FakeSwitch:
-    def __init__(self, after_originate: list[bytes], password: str = "pw") -> None:  # noqa: S107
+    def __init__(self, after_originate: list[bytes], password: str = "pw", mute: bool = False) -> None:  # noqa: S107
+        self.mute = mute  # never replies to originate
         self.after_originate = after_originate
         self.password = password
         self.commands: list[str] = []
@@ -48,11 +49,11 @@ class FakeSwitch:
                 writer.write(reply("+OK accepted" if ok else "-ERR invalid"))
             elif command.startswith("event "):
                 writer.write(reply("+OK event listener enabled plain"))
-            elif command.startswith("bgapi originate"):
+            elif command.startswith("bgapi originate") and not self.mute:
                 writer.write(reply("+OK Job-UUID: j\nJob-UUID: j"))
                 self.originate = command
                 writer.write(b"".join(self.after_originate))
-            else:
+            elif not command.startswith("bgapi originate"):
                 writer.write(reply("+OK"))
         writer.close()
 
@@ -116,6 +117,13 @@ def test_bad_password() -> None:
 
 def test_timeout_hangs_up_the_generator_leg() -> None:
     switch = FakeSwitch([])
+    with pytest.raises(esl.EslError, match="timed out"):
+        run(switch, lambda p: start(p, timeout_s=0.2))
+    assert switch.commands[-1] == f"bgapi uuid_kill {OUT}"
+
+
+def test_timeout_before_the_originate_reply_also_hangs_up() -> None:
+    switch = FakeSwitch([], mute=True)
     with pytest.raises(esl.EslError, match="timed out"):
         run(switch, lambda p: start(p, timeout_s=0.2))
     assert switch.commands[-1] == f"bgapi uuid_kill {OUT}"

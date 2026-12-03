@@ -14,6 +14,7 @@ Protocol and commands checked against FreeSWITCH v1.11.4:
 """
 
 import asyncio
+import contextlib
 import re
 import ssl
 from urllib.parse import unquote
@@ -147,12 +148,13 @@ async def originate_scenario(
                     raise EslError("no auth request")
                 await conn.command(f"auth {password}")
                 await conn.command("event plain CHANNEL_ANSWER BACKGROUND_JOB")
-                job = (await conn.command(originate)).get("Job-UUID", "")
                 try:
+                    job = (await conn.command(originate)).get("Job-UUID", "")
                     return await _inbound_leg(conn, uuid, job)
-                except asyncio.CancelledError:  # timed out: do not leave the leg ringing or playing
+                except BaseException:  # incl. timeout: do not leave the leg ringing or playing
                     conn.send(f"bgapi uuid_kill {uuid}")
-                    await writer.drain()
+                    with contextlib.suppress(OSError):
+                        await writer.drain()
                     raise
             finally:
                 writer.close()

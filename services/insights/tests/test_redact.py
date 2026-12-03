@@ -16,6 +16,14 @@ from insights.redact import redact
         ("or 555-0134", "or [PHONE]"),
         ("account 88231904 here", "account [NUMBER] here"),
         ("ref AC88231904", "ref AC[NUMBER]"),
+        ("card 4111 - 1111 - 1111 - 1111 ok", "card [CARD] ok"),
+        ("card 4111\u20131111\u20131111\u20131111", "card [CARD]"),
+        ("card 4111 \u2014 1111 \u2014 1111 \u2014 1111", "card [CARD]"),
+        ("card 4111/1111/1111/1111", "card [CARD]"),
+        ("card 4111 / 1111 / 1111 / 1111", "card [CARD]"),
+        ("ssn 123 - 45 - 6789", "ssn [SSN]"),
+        ("ssn 123\u201345\u20136789", "ssn [SSN]"),
+        ("ssn 123/45/6789", "ssn [SSN]"),
     ],
 )
 def test_redacts(text: str, expected: str) -> None:
