@@ -1,9 +1,11 @@
 """`make e2e-fake` helpers, run in the api image.
 
-  check.py tones DIR             write the scenario audio: caller 440 Hz, agent 1000 Hz, 20 s each
+  check.py tones DIR             write the scenario audio: caller 440 Hz, agent 1000 Hz, 20 s each,
+                                 then one piper sentence per side (scenario-runner image)
   check.py verify UUID DATA_DIR  check the tapped call's files and its status through the ui and api
 
-Distinct tones per side catch swapped, duplicated or silent channels.
+Distinct tones per side catch swapped, duplicated or silent channels. The speech after the tones
+is what the VAD in tap-receiver and insights-worker needs before they call the (fake) models.
 """
 
 import glob
@@ -18,6 +20,10 @@ import wave
 import httpx
 
 CALLER_HZ, AGENT_HZ, SECONDS = 440, 1000, 20
+SPEECH = (
+    ("caller", "en_US-joe-medium", "Hello, I am calling about my last bill."),
+    ("agent", "en_US-kristin-medium", "Thank you, let me check that for you."),
+)
 MIN_DBFS = -40.0  # a played tone is around -13 dBFS; silence or comfort noise is far below this
 ORIGIN = "https://localhost:8443"
 fails: list[str] = []
@@ -30,19 +36,23 @@ def check(ok: bool, what: str) -> None:
 
 
 def tones(out: str) -> None:
+    from scenario_runner.render import piper, to_8k  # only in the scenario-runner image
+
     os.makedirs(out, exist_ok=True)
+    gap = b"\0\0" * 4000  # 0.5 s
+    said = {s: to_8k(*piper(v, t)).tobytes() for s, v, t in SPEECH}
     for name, hz in (("caller", CALLER_HZ), ("agent", AGENT_HZ)):
+        tone = b"".join(
+            struct.pack("<h", int(8000 * math.sin(2 * math.pi * hz * i / 8000))) for i in range(8000 * SECONDS)
+        )
+        # Caller speaks, then agent; each side is silent while the other talks.
+        speech = b"".join(gap + (said[s] if s == name else b"\0" * len(said[s])) for s, _, _ in SPEECH)
         with wave.open(os.path.join(out, f"{name}.wav"), "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
             w.setframerate(8000)
-            w.writeframes(
-                b"".join(
-                    struct.pack("<h", int(8000 * math.sin(2 * math.pi * hz * i / 8000)))
-                    for i in range(8000 * SECONDS)
-                )
-            )
-    print(f"tones written to {out}")
+            w.writeframes(tone + speech + gap)
+    print(f"tones and speech written to {out}")
 
 
 def goertzel(x: list[float], rate: int, hz: float) -> float:
@@ -69,7 +79,7 @@ def audio(path: str, label: str) -> float:
     for side, x, want, other in sides:
         rms = math.sqrt(sum(v * v for v in x) / max(len(x), 1))
         dbfs = 20 * math.log10(rms) if rms else -120.0
-        mid = x[len(x) // 4 : 3 * len(x) // 4]  # skip ringing and hangup edges
+        mid = x[rate * SECONDS // 4 : 3 * rate * SECONDS // 4]  # the tone part, clear of ringing and speech
         p_want, p_other = goertzel(mid, rate, want), goertzel(mid, rate, other)
         print(f"  {side}: rms {dbfs:.1f} dBFS, {want} Hz power {p_want:.2e}, {other} Hz power {p_other:.2e}")
         check(dbfs > MIN_DBFS, f"{label} {side} carries audio ({dbfs:.1f} dBFS > {MIN_DBFS})")

@@ -8,6 +8,7 @@ set -u
 : "${FAKE:?} ${RUN:?}"
 PODMAN=${PODMAN:-podman}
 FS=call-insights_freeswitch_1
+RUNNER_IMG=localhost/call-insights-scenario-runner
 SVCS="kamailio freeswitch esl-filter esl-proxy esl-proxy-runner rec-controller tap-receiver insights-worker api ui fake-models"
 API_IMG=localhost/call-insights-api
 s=0
@@ -25,11 +26,11 @@ if $FAKE config | awk '/^services:/{s=1;next} /^[^ ]/{s=0} s' | grep -Eq '9443|1
 fi
 echo "ok   compose config: no service names host.containers.internal, 9443, 11434 or 8178"
 
-$FAKE build freeswitch esl-filter rec-controller tap-receiver insights-worker api ui || exit 1
+$FAKE build freeswitch esl-filter rec-controller tap-receiver insights-worker api ui scenario-runner || exit 1
 $FAKE up -d $SVCS || { cleanup; exit 1; }
 trap cleanup EXIT
 $RUN --user 10001:10001 -v call-insights_scenarios-build:/s -v "$PWD/tests/e2e/fake:/fake:ro,Z" \
-  --network none $API_IMG python /fake/check.py tones /s/tapcheck || exit 1
+  --network none --entrypoint python $RUNNER_IMG /fake/check.py tones /s/tapcheck || exit 1
 sleep 25
 $PODMAN exec $FS sh -c 'fs_cli -H 127.0.0.1 -P 8021 -p "$(cat /run/freeswitch/esl_admin)" -x "module_exists mod_audio_tap"' \
   | grep -q true && echo "ok   mod_audio_tap is loaded" || fail "mod_audio_tap is loaded"
@@ -54,7 +55,7 @@ echo "mid-call status of $uuid: $(echo "$status" | tail -n +2)"
 echo "$status" | grep -q '"state":"connected"' && echo "$status" | grep -q '"frames_dropped":0' \
   && ! echo "$status" | grep -q '"frames_sent":0,' \
   && echo "ok   tap connected mid-call, sending, 0 frames dropped" || fail "tap connected mid-call, sending, 0 frames dropped"
-sleep 25   # the call plays 20 s of audio
+sleep 25   # the call plays about 27 s of audio (20 s tones, then speech)
 wait $listener
 stopped=$(grep -o '{"reason"[^}]*}' "$ev")
 echo "audio_tap::stopped: $stopped"
@@ -77,4 +78,8 @@ log=$($PODMAN logs call-insights_fake-models_1 2>/dev/null)
 echo "$log" | grep -q '"path": "/whisper/inference", "client": "insights-worker"' \
   && echo "$log" | grep -q '"path": "/ollama/api/chat", "client": "insights-worker"' \
   && echo "ok   transcription and chat went to the fake" || fail "transcription and chat went to the fake"
+# The live per-turn path (VAD in tap-receiver) heard the speech and used the fake too.
+echo "$log" | grep -q '"path": "/whisper/inference", "client": "tap-receiver"' \
+  && echo "$log" | grep -q '"path": "/ollama/api/chat", "client": "tap-receiver"' \
+  && echo "ok   live transcription and chat went to the fake" || fail "live transcription and chat went to the fake"
 exit $s
