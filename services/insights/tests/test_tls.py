@@ -18,22 +18,34 @@ from insights import tls
 Pki = dict[str, tuple[Path, Path]]
 
 
-def _make(d: Path, name: str, issuer: tuple[x509.Certificate, ec.EllipticCurvePrivateKey] | None,
-          sans: list[x509.GeneralName]) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
+def _make(
+    d: Path,
+    name: str,
+    issuer: tuple[x509.Certificate, ec.EllipticCurvePrivateKey] | None,
+    sans: list[x509.GeneralName],
+) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
     now = dt.datetime.now(dt.UTC)
-    b = (x509.CertificateBuilder().subject_name(subject)
-         .issuer_name(issuer[0].subject if issuer else subject)
-         .public_key(key.public_key()).serial_number(x509.random_serial_number())
-         .not_valid_before(now - dt.timedelta(minutes=1)).not_valid_after(now + dt.timedelta(days=1))
-         .add_extension(x509.BasicConstraints(ca=issuer is None, path_length=None), critical=True))
+    b = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer[0].subject if issuer else subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=1))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=issuer is None, path_length=None), critical=True)
+    )
     if sans:
         b = b.add_extension(x509.SubjectAlternativeName(sans), critical=False)
     cert = b.sign(issuer[1] if issuer else key, hashes.SHA256())
     (d / f"{name}.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    (d / f"{name}.key").write_bytes(key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    (d / f"{name}.key").write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
     return cert, key
 
 
@@ -57,10 +69,18 @@ async def app(scope: dict[str, object], receive: object, send: object) -> None:
 def url(pki: Pki) -> Iterator[str]:
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
-    server = uvicorn.Server(uvicorn.Config(
-        app, ssl_certfile=pki["server"][0], ssl_keyfile=pki["server"][1], ssl_ca_certs=str(pki["ca"][0]),
-        ssl_cert_reqs=ssl.CERT_REQUIRED, http=tls.allowlist_protocol({"rec-controller"}),
-        lifespan="off", log_level="critical"))
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            ssl_certfile=pki["server"][0],
+            ssl_keyfile=pki["server"][1],
+            ssl_ca_certs=str(pki["ca"][0]),
+            ssl_cert_reqs=ssl.CERT_REQUIRED,
+            http=tls.allowlist_protocol({"rec-controller"}),
+            lifespan="off",
+            log_level="critical",
+        )
+    )
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
     for _ in range(200):

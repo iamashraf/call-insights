@@ -31,8 +31,16 @@ INSIGHTS: dict[str, Any] = {
     "tone_text_mismatches": [{"t": 63.2, "text": "Great.", "text_label": "positive", "tone": "angry"}],
     "key_moments": [{"t": 41.0, "type": "frustration", "note": "n"}],
     "turns": [
-        {"t": 12.4, "end": 15.1, "speaker": "caller", "text": "x", "sentiment": -0.7,
-         "label": "negative", "tone": "angry", "tone_conf": 0.81}
+        {
+            "t": 12.4,
+            "end": 15.1,
+            "speaker": "caller",
+            "text": "x",
+            "sentiment": -0.7,
+            "label": "negative",
+            "tone": "angry",
+            "tone_conf": 0.81,
+        }
     ],
     "models": {"asr": "a", "llm": "l", "tone": "emotion2vec_plus_base"},
     "processing_ms": 0,
@@ -44,8 +52,13 @@ def test_contract_objects_round_trip() -> None:
     dumped = Insights.model_validate(INSIGHTS).model_dump(mode="json")
     assert dumped == INSIGHTS
     TapStats.model_validate(
-        {"frames_received": 1, "frames_missing": 0, "reconnects": 0,
-         "gaps": [{"at_ms": 20, "len_ms": 40}], "complete": True}
+        {
+            "frames_received": 1,
+            "frames_missing": 0,
+            "reconnects": 0,
+            "gaps": [{"at_ms": 20, "len_ms": 40}],
+            "complete": True,
+        }
     )
 
 
@@ -69,11 +82,15 @@ def test_insights_rejects_unknown_field_and_trajectory() -> None:
 @pytest.mark.parametrize(
     ("type_", "data"),
     [
-        ("call_started", {"source": "softphone", "caller": "a", "callee": "b",
-                          "started_at": "2026-12-02T10:00:00Z"}),
+        (
+            "call_started",
+            {"source": "softphone", "caller": "a", "callee": "b", "started_at": "2026-12-02T10:00:00Z"},
+        ),
         ("utterance", {"turn_id": 1, "speaker": "caller", "t": 0.0, "end": 1.0, "text": "hi"}),
-        ("turn_scored", {"turn_id": 1, "sentiment": 0.1, "label": "neutral", "tone": "happy",
-                         "tone_conf": 0.5}),
+        (
+            "turn_scored",
+            {"turn_id": 1, "sentiment": 0.1, "label": "neutral", "tone": "happy", "tone_conf": 0.5},
+        ),
         ("summary_updated", {"summary": "x"}),
         ("call_ended", {"ended_at": "2026-12-02T10:00:00Z", "duration_s": 3.0}),
         ("insights_ready", {}),

@@ -2,7 +2,11 @@
 name = "insights_worker"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["insights"]
+dependencies = ["insights", "fastapi>=0.115", "uvicorn>=0.32", "numpy>=1.26"]
+
+[project.optional-dependencies]
+# Install this in the service image; unit tests run without it.
+models = ["insights[tone]"]
 
 [tool.uv.sources]
 insights = { workspace = true }

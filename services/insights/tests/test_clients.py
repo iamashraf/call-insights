@@ -24,8 +24,12 @@ def test_transcribe_redacts_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def handler(req: httpx.Request) -> httpx.Response:
         seen.append(req)
-        return httpx.Response(200, json={"segments": [
-            {"id": 0, "start": 0.5, "end": 2.0, "text": " ssn 123-45-6789", "tokens": []}]})
+        return httpx.Response(
+            200,
+            json={
+                "segments": [{"id": 0, "start": 0.5, "end": 2.0, "text": " ssn 123-45-6789", "tokens": []}]
+            },
+        )
 
     _mock(monkeypatch, handler)
     segs = asyncio.run(clients.transcribe(b"RIFF"))

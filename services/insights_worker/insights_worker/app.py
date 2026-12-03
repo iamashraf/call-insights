@@ -1,0 +1,152 @@
+"""POST /jobs, a single-consumer queue, and publishing results to the api."""
+
+import asyncio
+import contextlib
+import logging
+import os
+import re
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+from fastapi import FastAPI
+from insights import tls
+from insights.schemas import CallUuid, Event, Insights, Metadata
+from insights.storage import UUID_RE, Storage
+from pydantic import BaseModel, ConfigDict
+
+from insights_worker import pipeline
+
+log = logging.getLogger(__name__)
+_CALL_KEY = re.compile(rf"(\d{{4}}/\d\d/\d\d/({UUID_RE.pattern}))/metadata\.json")
+ATTEMPTS = 5
+
+
+class Job(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    call_uuid: CallUuid
+
+
+def api_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        base_url=os.environ.get("API_INTERNAL_URL", "https://api:8200"),
+        verify=tls.client_context(),
+        timeout=15,
+    )
+
+
+def _short(summary: str) -> str:
+    first = re.split(r"(?<=[.!?])\s", summary.strip(), maxsplit=1)[0]
+    return first if len(first) <= 160 else first[:157] + "..."
+
+
+class Worker:
+    def __init__(
+        self,
+        storage: Storage,
+        client: Callable[[], httpx.AsyncClient] = api_client,
+        retry_delay: float = 1.0,
+    ) -> None:
+        self.storage = storage
+        self.client = client
+        self.retry_delay = retry_delay
+        self.queue: asyncio.Queue[str] = asyncio.Queue()
+        self._queued: set[str] = set()
+
+    def submit(self, uuid: str) -> None:
+        if uuid not in self._queued:
+            self._queued.add(uuid)
+            self.queue.put_nowait(uuid)
+
+    def requeue_unfinished(self) -> None:
+        keys = set(self.storage.list(""))
+        for key in sorted(keys):
+            if (m := _CALL_KEY.fullmatch(key)) and f"{m[1]}/insights.json" not in keys:
+                self.submit(m[2])
+
+    async def run(self) -> None:
+        """One job at a time, so the Mac's GPU is not overloaded."""
+        while True:
+            uuid = await self.queue.get()
+            self._queued.discard(uuid)  # a new POST while processing reruns it
+            try:
+                await self.process(uuid)
+            except Exception:
+                log.exception("job failed", extra={"call_uuid": uuid})
+            finally:
+                self.queue.task_done()
+
+    async def process(self, uuid: str) -> None:
+        try:
+            prefix, result = await self._analyze(uuid)
+            self.storage.put(f"{prefix}/insights.json", result.model_dump_json(indent=2).encode())
+        except Exception as exc:
+            log.exception("analysis failed", extra={"call_uuid": uuid})
+            await self._event("insights_failed", uuid, {"reason": type(exc).__name__})
+            return
+        # shortcut: if the api stays down past the retries the row stays "processing" until
+        # another POST /jobs; persist a "published" marker if that ever matters.
+        await self._send(
+            "PUT",
+            f"/internal/calls/{uuid}",
+            {
+                "outcome": result.outcome,
+                "overall_sentiment": result.caller_sentiment.overall,
+                "dominant_tone": result.caller_tone.dominant,
+                "summary_short": _short(result.summary),
+                "storage_prefix": prefix,
+            },
+        )
+        await self._event("insights_ready", uuid, {})
+        log.info("insights ready in %d ms", result.processing_ms, extra={"call_uuid": uuid})
+
+    async def _analyze(self, uuid: str) -> tuple[str, Insights]:
+        for key in self.storage.list(""):
+            if (m := _CALL_KEY.fullmatch(key)) and m[2] == uuid:
+                break
+        else:
+            raise FileNotFoundError("no call folder")
+        prefix = m[1]
+        meta = Metadata.model_validate_json(self.storage.get(key))
+        if meta.call_uuid != uuid:
+            raise ValueError("metadata uuid does not match its folder")
+        # The baseline recording alone triggers analysis; tap audio is never needed.
+        baseline = self.storage.get(f"{prefix}/baseline-stereo.wav")
+        return prefix, await pipeline.analyze(meta, baseline)
+
+    async def _event(self, type_: str, uuid: str, data: dict[str, Any]) -> None:
+        event = Event.model_validate(
+            {"type": type_, "call_uuid": uuid, "at": datetime.now(UTC), "data": data}
+        )
+        await self._send("POST", "/internal/events", event.model_dump(mode="json"))
+
+    async def _send(self, method: str, path: str, body: dict[str, Any]) -> None:
+        async with self.client() as http:
+            for attempt in range(ATTEMPTS):
+                try:
+                    (await http.request(method, path, json=body)).raise_for_status()
+                    return
+                except httpx.HTTPError:
+                    if attempt == ATTEMPTS - 1:
+                        raise
+                    await asyncio.sleep(self.retry_delay * 2**attempt)
+
+
+def create_app(worker: Worker) -> FastAPI:
+    @contextlib.asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        worker.requeue_unfinished()
+        task = asyncio.create_task(worker.run())
+        yield
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.post("/jobs", status_code=202)
+    async def jobs(job: Job) -> None:
+        worker.submit(job.call_uuid)
+
+    return app

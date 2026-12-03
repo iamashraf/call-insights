@@ -30,7 +30,7 @@ def test_utterance_ends_after_600ms_silence() -> None:
 def test_arbitrary_chunking_and_flush() -> None:
     seg = Segmenter(prob)
     data = audio(992, True)
-    out = [u for i in range(0, len(data), 700) for u in seg.feed(data[i:i + 700])]
+    out = [u for i in range(0, len(data), 700) for u in seg.feed(data[i : i + 700])]
     assert out == [] and seg.flush() == [(0.0, data)]
 
 

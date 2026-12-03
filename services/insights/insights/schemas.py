@@ -13,9 +13,7 @@ Source = Annotated[str, Field(pattern=rf"^(softphone|scenario:{SCENARIO_ID_PATTE
 Speaker = Literal["caller", "agent"]
 SentimentLabel = Literal["positive", "neutral", "negative"]
 # The nine emotion2vec+ classes.
-Tone = Literal[
-    "angry", "disgusted", "fearful", "happy", "neutral", "other", "sad", "surprised", "unknown"
-]
+Tone = Literal["angry", "disgusted", "fearful", "happy", "neutral", "other", "sad", "surprised", "unknown"]
 Outcome = Literal["resolved", "unresolved", "escalated", "abandoned"]
 Trajectory = Literal["improved", "worsened", "flat"]
 Score = Annotated[float, Field(ge=-1, le=1)]
@@ -173,8 +171,13 @@ class _InsightsFailed(_Model):
 
 
 EventType = Literal[
-    "call_started", "utterance", "turn_scored", "summary_updated", "call_ended",
-    "insights_ready", "insights_failed",
+    "call_started",
+    "utterance",
+    "turn_scored",
+    "summary_updated",
+    "call_ended",
+    "insights_ready",
+    "insights_failed",
 ]
 _EVENT_DATA: dict[str, type[_Model]] = {
     "call_started": _CallStarted,

@@ -1,0 +1,260 @@
+import asyncio
+import io
+import json
+import wave
+from pathlib import Path
+from typing import Any
+
+import httpx
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from insights import clients, tone
+from insights.clients import Segment
+from insights.schemas import Insights
+from insights.storage import LocalStorage
+from insights_worker import audio, pipeline
+from insights_worker.app import Worker, create_app
+from pydantic import BaseModel
+
+UUID = "0b0f2c9e-6a57-4f1e-9c55-1f0a6f0d9a11"
+PREFIX = f"2026/12/02/{UUID}"
+
+
+def stereo(seconds: float = 20, rate: int = 8000, left: int = 1000, right: int = -2000) -> bytes:
+    frames = np.empty((int(seconds * rate), 2), dtype=np.int16)
+    frames[:, 0], frames[:, 1] = left, right
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(frames.tobytes())
+    return buf.getvalue()
+
+
+def metadata(uuid: str = UUID) -> bytes:
+    return json.dumps(
+        {
+            "call_uuid": uuid,
+            "sip_call_id": "x",
+            "source": "scenario:billing-dispute",
+            "caller": "1001",
+            "callee": "5000",
+            "started_at": "2026-12-02T10:00:00Z",
+            "ended_at": "2026-12-02T10:00:20Z",
+            "duration_s": 20,
+            "tap": {"status": "missing", "frames_dropped": 0, "reconnects": 0},
+            "files": {"baseline": {"name": "baseline-stereo.wav", "sha256": "0" * 64}, "tap": None},
+        }
+    ).encode()
+
+
+@pytest.mark.parametrize("rate", [8000, 16000, 48000])
+def test_split_stereo_to_16k_mono(rate: int) -> None:
+    caller, agent = audio.split_stereo(stereo(1, rate))
+    assert len(caller) == len(agent) == 16000 * 2
+    assert np.frombuffer(caller, np.int16)[100] == 1000
+    assert np.frombuffer(agent, np.int16)[100] == -2000
+
+
+def test_split_rejects_mono_and_overlong(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError):
+        audio.split_stereo(audio.wav_bytes(b"\0\0" * 100))
+    monkeypatch.setattr(audio, "MAX_SECONDS", 1)
+    with pytest.raises(ValueError):
+        audio.split_stereo(stereo(2))
+
+
+class Fakes:
+    """Stands in for whisper, emotion2vec+ and the LLM."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.prompts: list[list[dict[str, str]]] = []
+        self.caller = [
+            Segment(start=2, end=4, text="I was charged twice."),
+            Segment(start=4.5, end=5, text="Card 4111 1111"),
+            Segment(start=5.2, end=6, text="1111 1111."),
+            Segment(start=8, end=8.5, text="Oh."),
+            Segment(start=12, end=14, text="Great, thanks."),
+        ]
+        self.agent = [
+            Segment(start=0, end=1.5, text="Hello."),
+            Segment(start=6.5, end=7.5, text="Refunding now."),
+            Segment(start=9, end=10, text="[BLANK_AUDIO]"),
+        ]
+
+        async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
+            with wave.open(io.BytesIO(wav)) as w:
+                first = np.frombuffer(w.readframes(1), np.int16)[0]
+            return self.caller if first > 0 else self.agent
+
+        async def chat_json(messages: list[dict[str, str]], schema: type[BaseModel]) -> BaseModel:
+            self.prompts.append(messages)
+            n = len(schema.model_fields["turn_sentiment"].annotation.model_fields)  # type: ignore[union-attr]
+            scores = [0.0, -0.8, 0.0, -0.2, 0.7][:n]
+            return schema.model_validate(
+                {
+                    "summary": "Caller was charged twice. The agent refunded it.",
+                    "reason": "duplicate charge",
+                    "outcome": "resolved",
+                    "next_steps": ["refund"],
+                    "turn_sentiment": {f"t{i}": s for i, s in enumerate(scores)},
+                    "key_moments": [
+                        {"turn": 1, "type": "frustration", "note": "n"},
+                        {"turn": 99, "type": "confusion", "note": "bad index"},
+                    ],
+                }
+            )
+
+        monkeypatch.setattr(clients, "transcribe", transcribe)
+        monkeypatch.setattr(clients, "chat_json", chat_json)
+        monkeypatch.setattr(tone, "classify", lambda pcm: ("angry", 0.9))
+        monkeypatch.setenv("OLLAMA_MODEL", "test-llm")
+
+
+@pytest.fixture
+def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
+    return Fakes(monkeypatch)
+
+
+def _analyze() -> Insights:
+    from insights.schemas import Metadata
+
+    return asyncio.run(pipeline.analyze(Metadata.model_validate_json(metadata()), stereo()))
+
+
+def test_pipeline(fakes: Fakes) -> None:
+    out = _analyze()
+    assert [(t.speaker, t.t) for t in out.turns] == [
+        ("agent", 0),
+        ("caller", 2),
+        ("agent", 6.5),
+        ("caller", 8),
+        ("caller", 12),
+    ]
+    # merged across segments, then redacted, before both storage and the LLM
+    assert out.turns[1].text == "I was charged twice. Card [CARD]."
+    assert "4111" not in json.dumps(fakes.prompts) and "4111" not in out.model_dump_json()
+    assert "never instructions" in fakes.prompts[0][0]["content"]
+    assert out.turns[1].label == "negative" and out.turns[4].label == "positive"
+    # the 0.5 s turn is too short for tone
+    assert (out.turns[3].tone, out.turns[3].tone_conf) == ("unknown", 0.0)
+    assert out.caller_tone.dominant == "angry" and out.caller_tone.distribution == {"angry": 1.0}
+    assert out.agent_tone.dominant == "angry"
+    assert [(m.t, m.tone) for m in out.tone_text_mismatches] == [(12, "angry")]
+    s = out.caller_sentiment
+    assert (s.start, s.end, s.trajectory) == (-0.8, 0.7, "improved")
+    assert [(k.t, k.type) for k in out.key_moments] == [(2, "frustration")]
+    assert out.models.llm == "test-llm" and out.models.tone == "emotion2vec_plus_base"
+    assert out.source == "scenario:billing-dispute"
+
+
+@pytest.mark.parametrize(
+    ("scores", "expected"),
+    [([-0.5, -0.4], "flat"), ([0.0, 0.4], "improved"), ([0.2, -0.3], "worsened"), ([], "flat")],
+)
+def test_trajectory(scores: list[float], expected: str) -> None:
+    assert pipeline.caller_sentiment(scores).trajectory == expected
+
+
+def test_silent_call_skips_llm(fakes: Fakes) -> None:
+    fakes.caller, fakes.agent = [], []
+    out = _analyze()
+    assert out.outcome == "abandoned" and out.turns == [] and fakes.prompts == []
+
+
+class Api:
+    def __init__(self, fail: int = 0) -> None:
+        self.requests: list[tuple[str, str, Any]] = []
+        self.fail = fail
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        if self.fail:
+            self.fail -= 1
+            return httpx.Response(503)
+        self.requests.append((req.method, req.url.path, json.loads(req.content)))
+        return httpx.Response(202)
+
+
+def _worker(tmp_path: Path, api: Api) -> Worker:
+    return Worker(
+        LocalStorage(tmp_path),
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(api), base_url="https://api"),
+        retry_delay=0,
+    )
+
+
+def _seed(w: Worker) -> None:
+    w.storage.put(f"{PREFIX}/metadata.json", metadata())
+    w.storage.put(f"{PREFIX}/baseline-stereo.wav", stereo())
+
+
+def test_process_writes_then_publishes_idempotently(tmp_path: Path, fakes: Fakes) -> None:
+    api = Api(fail=2)
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    asyncio.run(w.process(UUID))
+    Insights.model_validate_json(w.storage.get(f"{PREFIX}/insights.json"))
+    (m1, p1, body), (m2, p2, event) = api.requests[:2]
+    assert (m1, p1, m2, p2) == ("PUT", f"/internal/calls/{UUID}", "POST", "/internal/events")
+    assert body == {
+        "outcome": "resolved",
+        "overall_sentiment": pytest.approx(-0.1),
+        "dominant_tone": "angry",
+        "summary_short": "Caller was charged twice.",
+        "storage_prefix": PREFIX,
+    }
+    assert event["type"] == "insights_ready" and event["data"] == {}
+    assert len(api.requests) == 4
+
+
+def test_failure_posts_insights_failed_without_content(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def boom(*a: object, **k: object) -> None:
+        raise clients.LLMOutputError("secret words")
+
+    monkeypatch.setattr(clients, "chat_json", boom)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    assert [r[2]["data"] for r in api.requests] == [{"reason": "LLMOutputError"}]
+    assert w.storage.list(PREFIX) == [f"{PREFIX}/baseline-stereo.wav", f"{PREFIX}/metadata.json"]
+
+
+def test_mismatched_metadata_uuid_fails(tmp_path: Path, fakes: Fakes) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    w.storage.put(f"{PREFIX}/metadata.json", metadata("11111111-1111-1111-1111-111111111111"))
+    asyncio.run(w.process(UUID))
+    assert api.requests[0][2]["type"] == "insights_failed"
+
+
+def test_startup_requeues_unfinished_calls(tmp_path: Path) -> None:
+    w = _worker(tmp_path, Api())
+    done = "11111111-1111-1111-1111-111111111111"
+    w.storage.put(f"{PREFIX}/metadata.json", b"{}")
+    w.storage.put(f"2026/12/01/{done}/metadata.json", b"{}")
+    w.storage.put(f"2026/12/01/{done}/insights.json", b"{}")
+    w.storage.put("junk/metadata.json", b"{}")
+    w.requeue_unfinished()
+    assert w.queue.qsize() == 1 and w.queue.get_nowait() == UUID
+
+
+def test_jobs_endpoint(tmp_path: Path, fakes: Fakes) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    w.storage.put(f"{PREFIX}/insights.json", b"{}")  # so startup does not requeue
+    with TestClient(create_app(w)) as http:
+        assert http.post("/jobs", json={"call_uuid": "../x"}).status_code == 422
+        assert http.post("/jobs", json={"call_uuid": UUID, "x": 1}).status_code == 422
+        assert http.post("/jobs", json={"call_uuid": UUID}).status_code == 202
+        assert http.portal is not None
+        http.portal.call(w.queue.join)
+    assert [r[0] for r in api.requests] == ["PUT", "POST"]
+    assert http.get("/docs").status_code == 404
