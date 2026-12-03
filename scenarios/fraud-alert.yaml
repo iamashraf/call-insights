@@ -1,0 +1,24 @@
+id: fraud-alert
+title: Card fraud, anxious then reassured
+description: A worried caller reports card charges they did not make and the agent blocks the card.
+expected: { outcome: resolved, trajectory: improved }
+voices: { caller: en_US-kristin-medium, agent: en_US-norman-medium }
+turns:
+  - { speaker: agent, text: "Acme Bank fraud team, my name is David. How can I help?" }
+  - { speaker: caller, text: "Hello, I just got a text about a purchase I didn't make, and I'm really scared. I think someone has my card." }
+  - { speaker: agent, text: "You did the right thing calling. We'll deal with this together. Can you tell me your full name?" }
+  - { speaker: caller, text: "Sarah Whitfield. Please hurry, I'm so worried they're going to empty my account." }
+  - { speaker: agent, text: "I'm on it, Sarah. And the card number, so I'm looking at the right one?" }
+  - { speaker: caller, text: "It's 4 1 1 1, 1 1 1 1, 1 1 1 1, 1 1 1 1. My hands are shaking." }
+  - { speaker: agent, text: "That's fine, take your time. I can see three attempts in the last hour at an electronics shop overseas. Did you make any of those?", pause_after_ms: 1000 }
+  - { speaker: caller, text: "No, none of them. I haven't left town all week. Oh no, this is terrible." }
+  - { speaker: agent, text: "I've blocked the card now, so no new payments can go through. Two of the attempts were declined automatically." }
+  - { speaker: caller, text: "And the third one? Have I lost that money?" }
+  - { speaker: agent, text: "No. The third is still pending, for two hundred and forty dollars. I've marked it as fraud and you will not pay for it.", pause_after_ms: 1500 }
+  - { speaker: caller, text: "Okay. That's a relief. What about my savings?" }
+  - { speaker: agent, text: "Your savings are not linked to this card and show no unusual activity. They're safe." }
+  - { speaker: caller, text: "Thank goodness. I can breathe again." }
+  - { speaker: agent, text: "A new card will arrive in three working days, and you can use the virtual card in your app from this afternoon." }
+  - { speaker: caller, text: "That's wonderful. You've been so calm and helpful, David. I feel much better now. Thank you." }
+  - { speaker: agent, text: "You're very welcome, Sarah. We'll text you if anything else looks odd." }
+  - { speaker: caller, text: "Perfect, thank you again. Bye." }

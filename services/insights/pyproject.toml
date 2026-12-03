@@ -9,6 +9,15 @@ dependencies = ["pydantic>=2.9", "httpx>=0.27"]
 tone = ["funasr>=1.2", "modelscope>=1.20", "torch>=2.4", "torchaudio>=2.4", "numpy>=1.26"]
 vad = ["silero-vad>=5.1", "torch>=2.4", "numpy>=1.26"]  # silero-vad: MIT
 
+# CPU-only torch: the default aarch64 wheels pull several GB of CUDA libraries.
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [build-system]
 requires = ["hatchling"]

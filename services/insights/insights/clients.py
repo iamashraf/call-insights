@@ -54,7 +54,11 @@ async def transcribe(wav_bytes: bytes, *, redacted: bool = True) -> list[Segment
         resp = await http.post(
             url,
             files={"file": ("audio.wav", wav_bytes, "audio/wav")},
-            data={"response_format": "verbose_json", "temperature": "0.0"},
+            data={
+                "response_format": "verbose_json",
+                "temperature": "0.0",
+                "no_language_probabilities": "true",
+            },
         )
         resp.raise_for_status()
     segments = _Transcription.model_validate_json(resp.content).segments

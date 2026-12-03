@@ -2,7 +2,11 @@
 name = "scenario_runner"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["insights"]
+dependencies = ["insights", "fastapi>=0.115", "uvicorn>=0.32", "numpy>=1.26", "pyyaml>=6"]
+
+[project.optional-dependencies]
+# OHF-Voice/piper1-gpl (GPL-3.0-or-later). Run only as a separate process, never imported.
+piper = ["piper-tts>=1.3"]
 
 [tool.uv.sources]
 insights = { workspace = true }

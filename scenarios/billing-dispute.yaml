@@ -1,0 +1,22 @@
+id: billing-dispute
+title: Double charge, angry then calm
+description: A caller charged twice for one month is furious until the agent refunds the extra payment.
+expected: { outcome: resolved, trajectory: improved }
+voices: { caller: en_US-joe-medium, agent: en_US-kristin-medium }
+turns:
+  - { speaker: agent, text: "Thanks for calling Acme Telecom, this is Amy. How can I help you today?" }
+  - { speaker: caller, text: "You can help by explaining why you took my money twice this month. I am absolutely furious about this." }
+  - { speaker: agent, text: "I'm really sorry, that is not what should happen. Could I take your name and account number, please?" }
+  - { speaker: caller, text: "It's Daniel Reyes. Account number 4 4 7 1 9 0 2 6. I already gave all of this to someone last week and nothing happened. It's completely unacceptable." }
+  - { speaker: agent, text: "I understand, Daniel, and I can see why you're upset. Let me pull up your billing history. Bear with me for a moment.", pause_after_ms: 5000 }
+  - { speaker: agent, text: "Thank you for waiting. I can see two payments of eighty nine dollars on the third, one second apart. The second one is clearly our mistake." }
+  - { speaker: caller, text: "So you admit it. My rent went out the next day and I nearly got hit with an overdraft fee. This has been a nightmare." }
+  - { speaker: agent, text: "That is awful, and I'm sorry. I'm refunding the duplicate eighty nine dollars right now, and I'm also adding a ten dollar credit to your next bill." }
+  - { speaker: caller, text: "Oh. Okay. And the overdraft, if the bank does charge me?" }
+  - { speaker: agent, text: "Send us the bank statement and we will reimburse the fee in full. I've put a note on your account so you won't need to explain it again." }
+  - { speaker: caller, text: "All right, that's actually fair. How long does the refund take?" }
+  - { speaker: agent, text: "Five to seven business days, back to the same card. You'll get a confirmation email within the hour." }
+  - { speaker: caller, text: "Great. I was ready to cancel, but you've sorted it out. I really appreciate your help, Amy." }
+  - { speaker: agent, text: "You're very welcome, Daniel. Is there anything else I can do for you?" }
+  - { speaker: caller, text: "No, that's everything. Thank you so much, you've been brilliant. Have a lovely day." }
+  - { speaker: agent, text: "You too. Goodbye." }

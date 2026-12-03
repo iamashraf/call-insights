@@ -1,0 +1,23 @@
+id: late-delivery-sarcastic
+title: Polite words, sarcastic third delay
+description: A caller whose parcel is late for the third time stays polite in tone while their words bite.
+expected: { outcome: escalated, trajectory: worsened }
+voices: { caller: en_US-joe-medium, agent: en_US-kristin-medium }
+turns:
+  - { speaker: agent, text: "Acme Home deliveries, this is Nina. How can I help you today?" }
+  - { speaker: caller, text: "Hi Nina. Lovely to be calling you again. I just wanted to congratulate you on missing my delivery for the third time." }
+  - { speaker: agent, text: "Oh, I'm sorry about that. Can I take your order number?" }
+  - { speaker: caller, text: "Certainly. It's 8 8 2 3 1 9 0 4. I've had plenty of chances to memorise it." }
+  - { speaker: agent, text: "Thank you. I see a dining table that was due on Tuesday.", pause_after_ms: 3000 }
+  - { speaker: caller, text: "It was. It was also due the Tuesday before, and the one before that. I do admire the consistency." }
+  - { speaker: agent, text: "The tracking shows it is still at the regional depot. It looks like it was not loaded onto the van." }
+  - { speaker: caller, text: "Wonderful. So it's having a nice rest. I took a third day off work to sit by the door, which was a real treat." }
+  - { speaker: agent, text: "I understand. I can book you in again for next Friday." }
+  - { speaker: caller, text: "Next Friday. How exciting. And what are the chances it actually turns up this time, would you say?" }
+  - { speaker: agent, text: "I can't promise that, I'm afraid. I only see the schedule." }
+  - { speaker: caller, text: "Right. So nobody can promise anything. That's just fantastic. We've been eating dinner off a cardboard box for a month. This is a joke, and not a funny one." }
+  - { speaker: agent, text: "I'm really sorry. I'm going to escalate this to my supervisor and the depot manager. Someone will call you within one working day." }
+  - { speaker: caller, text: "Another promise of a phone call. I'll add it to my collection." }
+  - { speaker: agent, text: "I've noted the three missed dates and asked them to look at compensation." }
+  - { speaker: caller, text: "Marvellous. Honestly, I won't be ordering from you again. Thanks ever so much for nothing." }
+  - { speaker: agent, text: "I'm sorry you feel that way. Goodbye." }

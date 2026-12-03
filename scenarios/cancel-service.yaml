@@ -1,0 +1,22 @@
+id: cancel-service
+title: Cancellation blocked by offers
+description: A caller tries to cancel broadband, is pushed through retention offers, and gives up.
+expected: { outcome: unresolved, trajectory: worsened }
+voices: { caller: en_US-john-medium, agent: en_US-kristin-medium }
+turns:
+  - { speaker: agent, text: "Thank you for calling Acme Telecom, you're speaking with Jenna. How may I help?" }
+  - { speaker: caller, text: "Hi Jenna. I'd like to cancel my home broadband, please. We're moving at the end of the month." }
+  - { speaker: agent, text: "I'm sorry to hear you're thinking of leaving. Before we do anything, did you know we can offer you three months at half price?" }
+  - { speaker: caller, text: "That's kind, but the new flat already has internet included. I just need to cancel." }
+  - { speaker: agent, text: "I understand. What if I upgraded your speed to our fastest package at your current price?" }
+  - { speaker: caller, text: "No, thank you. As I said, I won't be living there. Can you please just cancel it?" }
+  - { speaker: agent, text: "Of course, but there is also our loyalty bundle with free movie channels. Customers really love it." }
+  - { speaker: caller, text: "I don't want movie channels. This is getting frustrating. I've asked three times now." }
+  - { speaker: agent, text: "I hear you. I'm just required to go through the options. There is also an early termination fee of one hundred and twenty dollars." }
+  - { speaker: caller, text: "What fee? I've been with you for four years. Nobody ever told me about that. That's outrageous." }
+  - { speaker: agent, text: "It applies because your plan renewed in September. I could waive it if you stay for another twelve months.", pause_after_ms: 1000 }
+  - { speaker: caller, text: "Are you even listening to me? I am moving. I cannot stay. This is the worst service I have ever had." }
+  - { speaker: agent, text: "In that case I'd need to transfer your request to our cancellations team, and they're closed now. You would have to call back on Monday." }
+  - { speaker: caller, text: "Unbelievable. Twenty minutes of sales pitches and you can't even do it.", pause_after_ms: 800 }
+  - { speaker: agent, text: "I do apologise. Would you like to hear about moving your service to the new address instead?" }
+  - { speaker: caller, text: "No. Forget it. I give up. I'm completely fed up, and I'll sort it out with my bank. Goodbye." }

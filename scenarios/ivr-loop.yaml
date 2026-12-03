@@ -1,0 +1,25 @@
+id: ivr-loop
+title: Stuck in the menu
+description: A caller loops through the phone menu asking for an agent, gets through annoyed and gets the fix.
+expected: { outcome: resolved, trajectory: worsened }
+voices: { caller: en_US-john-medium, agent: en_US-kristin-medium }
+turns:
+  - { speaker: agent, text: "Welcome to Acme Telecom. For billing, say billing. For technical help, say technical. For anything else, say other." }
+  - { speaker: caller, text: "Other, please." }
+  - { speaker: agent, text: "I heard billing. To check your balance, say balance. To make a payment, say payment." }
+  - { speaker: caller, text: "No. I want to change the address on my account. Agent, please." }
+  - { speaker: agent, text: "Sorry, I didn't get that. For billing, say billing. For technical help, say technical.", pause_after_ms: 1000 }
+  - { speaker: caller, text: "Agent. I want to speak to a person." }
+  - { speaker: agent, text: "I can help with many things. Please tell me, in a few words, why you are calling." }
+  - { speaker: caller, text: "Change of address. This is ridiculous." }
+  - { speaker: agent, text: "I heard, cancel address. Returning to the main menu.", pause_after_ms: 1000 }
+  - { speaker: caller, text: "Agent. Agent! This stupid machine is useless." }
+  - { speaker: agent, text: "Please hold while I connect you.", pause_after_ms: 8000 }
+  - { speaker: agent, text: "Hi, you're through to Olivia. How can I help?" }
+  - { speaker: caller, text: "Finally. I've been going round your menu for ten minutes and I am really annoyed. I need to change my address." }
+  - { speaker: agent, text: "I'm sorry about that. Can I have your name and account number?" }
+  - { speaker: caller, text: "Tom Becker, 5 5 0 2 1 8 7 3." }
+  - { speaker: agent, text: "Thank you, Tom. What is the new address?" }
+  - { speaker: caller, text: "Flat 2, 18 Orchard Lane, Millbrook." }
+  - { speaker: agent, text: "That's updated now, and your next bill will go there. Anything else?", pause_after_ms: 800 }
+  - { speaker: caller, text: "No. It's done, fine. But it should not take a shouting match with a robot to change one line. That menu is dreadful and I'm fed up. Goodbye." }
