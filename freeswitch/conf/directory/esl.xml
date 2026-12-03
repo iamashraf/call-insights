@@ -1,15 +1,15 @@
 <!-- ESL users (mod_event_socket.c parse_command "userauth": esl-password, esl-allowed-api,
      esl-allowed-events, esl-allowed-log). Each list holds only what the client sends.
      api/bgapi commands are checked by name, including eval/expand/bgapi nesting
-     (auth_api_command). Both users share the esl_password secret; esl-proxy (ghostunnel)
-     admits only the rec-controller and scenario-runner certificates. -->
+     (auth_api_command). That checks only names: esl-filter (freeswitch/esl-filter) allows
+     only the exact command lines each client sends. Each user has its own password. -->
 <include>
   <domain name="esl">
     <users>
       <!-- services/rec_controller: audio_tap start, uuid_exists sweep; events from esl.py SUBSCRIBE. -->
       <user id="rec-controller">
         <params>
-          <param name="esl-password" value="$${esl_password}"/>
+          <param name="esl-password" value="$${esl_password_rec}"/>
           <param name="esl-allowed-api" value="audio_tap,uuid_exists"/>
           <param name="esl-allowed-events" value="CHANNEL_ANSWER RECORD_STOP CHANNEL_HANGUP_COMPLETE BACKGROUND_JOB CUSTOM audio_tap::connect audio_tap::connect_failed audio_tap::disconnect audio_tap::reconnect audio_tap::overrun audio_tap::server_message audio_tap::stopped"/>
           <param name="esl-allowed-log" value="false"/>
@@ -18,7 +18,7 @@
       <!-- services/scenario_runner: originate, uuid_kill on failure; events CHANNEL_ANSWER BACKGROUND_JOB. -->
       <user id="scenario-runner">
         <params>
-          <param name="esl-password" value="$${esl_password}"/>
+          <param name="esl-password" value="$${esl_password_runner}"/>
           <param name="esl-allowed-api" value="originate,uuid_kill"/>
           <param name="esl-allowed-events" value="CHANNEL_ANSWER BACKGROUND_JOB"/>
           <param name="esl-allowed-log" value="false"/>

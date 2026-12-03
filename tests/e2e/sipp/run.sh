@@ -67,6 +67,8 @@ basic)
     sip 5061 api -sf $S/indialog_spoof.xml -key user 1001
   expect 0 "forged X-, P-Asserted-Identity, Remote-Party-ID, P-Preferred-Identity are stripped" \
     sip 5061 api -sf $S/uac_spoof.xml -key user 1001 -s 1000 -au 1001 -ap "$(pw 1001)"
+  expect 0 "an in-dialog request redirected to another host is refused (403); the real BYE works" \
+    sip 5061 api -sf $S/uac_hijack.xml -key user 1001 -s 1000 -au 1001 -ap "$(pw 1001)"
   expect 0 "a dev-CA cert that is not freeswitch is still challenged" sip 5061 api -sf $S/inv_challenge.xml -key user 1001 -s 1000
   expect 0 "authenticated INVITE to 1000 reaches FreeSWITCH" sip 5061 api -sf $S/uac_auth.xml -key user 1001 -s 1000 -au 1001 -ap "$(pw 1001)"
   expect 0 "FreeSWITCH cert on 5062 is trusted without digest" sip 5062 freeswitch -sf $S/uac_trusted.xml -key user gen -s 5000
@@ -76,10 +78,11 @@ basic)
   # A registered softphone gets the call over its own registration connection (it has no
   # reachable address of its own); it answers through its -oocsf scenario.
   LPORT=15001 sip 5061 api -sf $S/reg_hold.xml -oocsf $S/uas.xml -key user 2000 -au 2000 -ap "$(pw 2000)" \
-    -key contact "sip:2000@127.0.0.1:5060;transport=tls" -timeout 30s >/tmp/uas.out 2>&1 &
+    -key contact "sip:2000@127.0.0.1:5060;transport=tls" -key xhdr "P-Asserted-Identity: <sip:spoofed@example.com>" \
+    -timeout 30s >/tmp/uas.out 2>&1 &
   uas=$!
   sleep 3
-  expect 0 "INVITE 1001 -> 2000 is answered by the registered softphone, then BYE" \
+  expect 0 "INVITE 1001 -> 2000 is answered by the registered softphone (its forged P-Asserted-Identity stripped), then BYE" \
     sip 5061 api -sf $S/uac_auth.xml -key user 1001 -s 2000 -au 1001 -ap "$(pw 1001)"
   if wait $uas; then pass "2000 registered and stayed up"; else cp /tmp/uas.out /tmp/out; flunk "2000 registered and stayed up"; fi
   ;;
@@ -113,31 +116,47 @@ freeswitch)
   expect 0 "FreeSWITCH 5081 answers a peer with the kamailio cert" fs_options kamailio
   expect 1 "FreeSWITCH 5081 refuses another dev-CA cert" fs_options api
   expect 0 "TLS 1.1 offer gets a protocol_version alert from FreeSWITCH" tls11_refused freeswitch:5081
-  P=$(cat "$SEC/esl_password")
-  NOUUID=00000000-0000-0000-0000-000000000000
-  # Sends ESL commands through esl-proxy with a client cert; the transcript goes to /tmp/esl.out.
+  PR=$(cat "$SEC/esl_password_rec-controller")
+  PS=$(cat "$SEC/esl_password_scenario-runner")
+  U=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0
+  # ESL through ghostunnel (8022 rec-controller, 8023 scenario-runner) and the ESL filter.
+  # Transcript in /tmp/esl.out. A refused command closes the connection, so a valid command
+  # sent after it never gets its "+OK Job-UUID".
   esl_out() {
-    ident=$1; shift
-    { for c in "$@"; do printf '%s\n\n' "$c"; sleep 1; done; } | timeout 8 openssl s_client -quiet -connect freeswitch:8022 \
+    ident=$1 port=$2; shift 2
+    { for c in "$@"; do printf '%s\n\n' "$c"; sleep 1; done; } | timeout 8 openssl s_client -quiet -connect "freeswitch:$port" \
       -servername freeswitch -verify_return_error -CAfile "$SEC/ca.crt" -cert "$SEC/$ident.crt" -key "$SEC/$ident.key" \
       >/tmp/esl.out 2>/dev/null
     return 0
   }
-  denied() { grep -c 'permission denied' /tmp/esl.out; }
-  esl_rec() {
-    esl_out rec-controller "userauth rec-controller@esl:$P" "api uuid_exists $NOUUID" "api originate x" "api system id"
-    grep -q '+OK accepted' /tmp/esl.out && grep -q 'false' /tmp/esl.out && [ "$(denied)" = 2 ]
-  }
-  esl_runner() {
-    esl_out rec-controller "userauth scenario-runner@esl:$P" "api uuid_kill $NOUUID" "api audio_tap $NOUUID stop" "api system id"
-    grep -q '+OK accepted' /tmp/esl.out && grep -q 'No such channel' /tmp/esl.out && [ "$(denied)" = 2 ]
-  }
-  esl_plain() { esl_out rec-controller "auth $P"; grep -q '+OK accepted' /tmp/esl.out; }
-  esl_api_cert() { esl_out api "userauth rec-controller@esl:$P"; grep -q '+OK accepted' /tmp/esl.out; }
-  expect 0 "ESL rec-controller user: uuid_exists allowed; originate and system denied" esl_rec
-  expect 0 "ESL scenario-runner user: uuid_kill allowed; audio_tap and system denied" esl_runner
-  expect 1 "ESL plain 'auth' with the shared password is refused" esl_plain
-  expect 1 "ESL through esl-proxy refuses the api cert" esl_api_cert
+  # bgapi replies carry Job-UUID twice (Reply-Text and a header); count the replies.
+  jobs_ok() { [ "$(grep -c 'Reply-Text: +OK Job-UUID' /tmp/esl.out)" = "$1" ]; }
+  esl_rec() { esl_out rec-controller 8022 "userauth rec-controller@esl:$PR" "bgapi uuid_exists $U"; grep -q '+OK accepted' /tmp/esl.out && jobs_ok 1; }
+  esl_runner() { esl_out scenario-runner 8023 "userauth scenario-runner@esl:$PS" "bgapi uuid_kill $U"; grep -q '+OK accepted' /tmp/esl.out && jobs_ok 1; }
+  # Attack line, then a valid command: passes only if nothing after the attack is answered.
+  runner_refuses() { esl_out scenario-runner 8023 "userauth scenario-runner@esl:$PS" "$1" "bgapi uuid_kill $U"; grep -q '+OK accepted' /tmp/esl.out && jobs_ok 0; }
+  rec_refuses() { esl_out rec-controller 8022 "userauth rec-controller@esl:$PR" "$1" "bgapi uuid_exists $U"; grep -q '+OK accepted' /tmp/esl.out && jobs_ok 0; }
+  OV="origination_uuid=$U,ignore_early_media=true,originate_timeout=30,rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80,origination_caller_id_number=1900,sip_h_X-Scenario=billing-dispute"
+  DEST="sofia/generator/5000@kamailio:5062;transport=tls"
+  expect 0 "ESL rec-controller: userauth and bgapi uuid_exists pass the filter" esl_rec
+  expect 0 "ESL scenario-runner: userauth and bgapi uuid_kill pass the filter" esl_runner
+  expect 0 "originate with api_on_answer is refused" runner_refuses "bgapi originate {$OV,api_on_answer=system id}$DEST &playback(/scenarios/billing-dispute/caller.wav)"
+  expect 0 "originate with execute_on_answer is refused" runner_refuses "bgapi originate {$OV,execute_on_answer=system id}$DEST &playback(/scenarios/billing-dispute/caller.wav)"
+  expect 0 "originate with &system() is refused" runner_refuses "bgapi originate {$OV}$DEST &system(id)"
+  expect 0 "originate with \${global_getvar} is refused" runner_refuses "bgapi originate {$OV}$DEST &playback(\${global_getvar(esl_admin_password)})"
+  expect 0 "audio_tap with \${global_getvar} in metadata is refused" rec_refuses \
+    "bgapi audio_tap $U start wss://tap-receiver:9300/tap {\"metadata\":{\"caller\":\"\${global_getvar(x)}\"}}"
+  expect 0 "an extra header line is refused" runner_refuses "bgapi uuid_kill $U
+Content-Length: 5"
+  expect 0 "rec-controller commands are refused on the scenario-runner port" runner_refuses "bgapi uuid_exists $U"
+  esl_cross() { esl_out scenario-runner 8023 "userauth scenario-runner@esl:$PR"; grep -q '+OK accepted' /tmp/esl.out; }
+  expect 1 "each ESL user has its own password (rec-controller's fails for scenario-runner)" esl_cross
+  esl_plain() { esl_out rec-controller 8022 "auth $PR"; grep -q '+OK accepted' /tmp/esl.out; }
+  expect 1 "ESL plain 'auth' is refused" esl_plain
+  esl_api_cert() { esl_out api 8022 "userauth rec-controller@esl:$PR"; grep -q '+OK accepted' /tmp/esl.out; }
+  expect 1 "esl-proxy refuses the api cert" esl_api_cert
+  esl_wrong_port() { esl_out rec-controller 8023 "userauth rec-controller@esl:$PR"; grep -q '+OK accepted' /tmp/esl.out; }
+  expect 1 "the scenario-runner ESL port refuses the rec-controller cert" esl_wrong_port
   ;;
 esac
 exit $fail

@@ -6,7 +6,8 @@
 | kamailio | 5061 SIP/TLS (published) | yes | optional (softphones); any dev-CA cert is still digest-challenged |
 | kamailio internal | 5062 SIP/TLS (not published) | yes | freeswitch only; FreeSWITCH sends its outbound legs here (`sip:...@kamailio:5062;transport=tls`) |
 | freeswitch | 5081 SIP/TLS; ESL 127.0.0.1:8021 | yes | kamailio |
-| esl-proxy (ghostunnel, freeswitch netns) | 8022 | yes | rec-controller, scenario-runner; then ESL `userauth <user>@esl:<esl_password>` (users `rec-controller`, `scenario-runner`) |
+| esl-proxy (ghostunnel, freeswitch netns) | 8022 | yes | rec-controller only; then esl-filter, then ESL `userauth rec-controller@esl:<esl_password>` |
+| esl-proxy-runner (ghostunnel, freeswitch netns) | 8023 | yes | scenario-runner only; then esl-filter, then ESL `userauth scenario-runner@esl:<esl_password>` |
 | tap-receiver | 9300 wss `/tap` | yes | freeswitch + bearer |
 | insights-worker | 8100 | yes | rec-controller |
 | api internal | 8200 | yes | rec-controller, tap-receiver, insights-worker |
@@ -21,8 +22,8 @@ Each mTLS server enforces the allowed client names, not only the CA. The api int
 Run commands: `python -m api`, `python -m insights_worker`, `python -m rec_controller`, `python -m tap_receiver`, `python -m scenario_runner serve`. Images need the model extras: `tap_receiver[models]`, `insights_worker[models]`, `scenario_runner[piper]`.
 
 ## Secrets (files in /run/secrets) and env
-Secrets: `audio_tap_token`, `esl_password`, `ui_password`, `session_key`, `sip_password_<user>`.
-Env: `DATA_DIR=/data/calls`, `RECORDINGS_DIR=/recordings`, `SCENARIOS_DIR=/scenarios`, `HOST_GATEWAY`, `HOST_LAN_IP`, `OLLAMA_MODEL`, `OLLAMA_URL=https://host.containers.internal:9443/ollama`, `WHISPER_URL=.../whisper`, `API_INTERNAL_URL=https://api:8200`, `JOBS_URL=https://insights-worker:8100/jobs`, `TAP_URL=wss://tap-receiver:9300/tap`, `ESL_HOST=freeswitch`, `ESL_PORT=8022`, `RUNNER_URL=https://scenario-runner:8300`, `LIVE_MAX_CALLS=2`, `PII_REDACTION=on`.
+Secrets: `audio_tap_token`, `esl_password` (each ESL client gets its own; FreeSWITCH holds both as `esl_password_<client>`), `ui_password`, `session_key`, `sip_password_<user>`.
+Env: `DATA_DIR=/data/calls`, `RECORDINGS_DIR=/recordings`, `SCENARIOS_DIR=/scenarios`, `HOST_GATEWAY`, `HOST_LAN_IP`, `OLLAMA_MODEL`, `OLLAMA_URL=https://host.containers.internal:9443/ollama`, `WHISPER_URL=.../whisper`, `API_INTERNAL_URL=https://api:8200`, `JOBS_URL=https://insights-worker:8100/jobs`, `TAP_URL=wss://tap-receiver:9300/tap`, `ESL_HOST=freeswitch`, `ESL_PORT=8022` (rec-controller) / `8023` (scenario-runner), `RUNNER_URL=https://scenario-runner:8300`, `LIVE_MAX_CALLS=2`, `PII_REDACTION=on`.
 
 Other env the code reads:
 
@@ -91,5 +92,5 @@ HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m sc
 
 ## FreeSWITCH channel contract
 Inbound legs set channel variables `call_source` (`softphone` or `scenario:<id>`) and `record_path`. Only those legs are tapped. Recording: `/recordings/<uuid>.wav`.
-rec-controller sends `bgapi audio_tap <uuid> start <TAP_URL> {"metadata":{call_source,caller,callee,sip_call_id,call_started_at}}` and `bgapi uuid_exists <uuid>`. ESL user `rec-controller` may call only `audio_tap` and `uuid_exists`; user `scenario-runner` only `originate` and `uuid_kill` (`freeswitch/conf/directory/esl.xml`). Plain `auth` is refused. FreeSWITCH has no system/spawn commands. tap-receiver uses `call_started_at` if it is within a day of the tap's `started_at`.
+rec-controller sends `bgapi audio_tap <uuid> start <TAP_URL> {"metadata":{call_source,caller,callee,sip_call_id,call_started_at}}` and `bgapi uuid_exists <uuid>`. esl-filter (`freeswitch/esl-filter/esl_filter.py`) forwards only the exact lines the clients build: rec-controller `userauth`, its `event json ...` subscription, `bgapi audio_tap <uuid> start <TAP_URL> <canonical {"metadata":{...}} JSON>` and `bgapi uuid_exists <uuid>`; scenario-runner `userauth`, `event plain CHANNEL_ANSWER BACKGROUND_JOB`, the fixed originate template (`rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80`, `sip_h_X-Scenario=<id>`, `&playback(<PLAYBACK_DIR>/<id>/caller.wav)`, via `kamailio:5062`) and `bgapi uuid_kill <uuid>`. Anything else closes the connection. Behind it, FreeSWITCH's own ESL user allow-lists apply. Plain `auth` is refused. FreeSWITCH has no system/spawn commands. tap-receiver uses `call_started_at` if it is within a day of the tap's `started_at`.
 Module: https://github.com/iamashraf/mod_audio_tap at build arg `MOD_AUDIO_TAP_REF`, passed as a local build context named `audiotap` (repo is private; no git credentials in images). Base image `localhost/freeswitch-base:1.11.4` built by `make base` in that repo (FreeSWITCH prefix and libwebsockets installed, with headers and pkg-config).

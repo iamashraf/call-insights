@@ -86,7 +86,7 @@ def test_returns_inbound_uuid_matched_by_sip_call_id() -> None:
     assert switch.commands[:2] == ["userauth scenario-runner@esl:pw", "event plain CHANNEL_ANSWER BACKGROUND_JOB"]
     assert switch.originate == (
         "bgapi originate {origination_uuid=" + OUT + ",ignore_early_media=true,originate_timeout=30,"
-        "rtp_secure_media=mandatory,origination_caller_id_number=1900,"
+        "rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80,origination_caller_id_number=1900,"
         "sip_h_X-Scenario=billing-dispute}sofia/generator/5000@kamailio:5062;transport=tls "
         "&playback(/scenarios/billing-dispute/caller.wav)"
     )

@@ -45,7 +45,6 @@ services:
     # network (both are also on edge, where name lookups could return the other address).
     networks:
       internal: {ipv4_address: 172.31.250.5}
-      edge: {}
     user: "10003:10003"
     tmpfs: [/tmp, "/run/kamailio:U,mode=0700"]   # U: owned by the container user
     environment:
@@ -87,24 +86,57 @@ services:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10002", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_freeswitch, target: tls.crt, uid: "10002", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_key_freeswitch, target: tls.key, uid: "10002", gid: "10001", mode: "0400"}
-      - {source: call_insights_esl_password, target: esl_password, uid: "10002", gid: "10001", mode: "0400"}
+      - {source: call_insights_esl_password_rec-controller, target: esl_password_rec-controller, uid: "10002", gid: "10001", mode: "0400"}
+      - {source: call_insights_esl_password_scenario-runner, target: esl_password_scenario-runner, uid: "10002", gid: "10001", mode: "0400"}
       - {source: call_insights_audio_tap_token, target: audio_tap_token, uid: "10002", gid: "10001", mode: "0400"}
 
-  # mTLS front for ESL. Shares FreeSWITCH's network namespace so ESL stays on 127.0.0.1.
+  # ESL path: ghostunnel (mTLS, one front port per client) -> esl-filter (exact command
+  # allow-list per client) -> FreeSWITCH ESL on 127.0.0.1:8021. All three share FreeSWITCH's
+  # network namespace, so ESL and the filter ports are on loopback only.
+  esl-filter:
+    <<: *hardening
+    build: ./freeswitch/esl-filter
+    image: localhost/call-insights-esl-filter
+    network_mode: "service:freeswitch"
+    depends_on: [freeswitch]
+    user: "10007:10007"
+    environment:
+      TAP_URL: wss://tap-receiver:9300/tap
+      PLAYBACK_DIR: /scenarios
+    command: ["--route", "127.0.0.1:8031=rec-controller", "--route", "127.0.0.1:8032=scenario-runner"]
+
   esl-proxy:
     <<: *hardening
     image: docker.io/ghostunnel/ghostunnel:v1.11.5-distroless@sha256:a3199c5d87b90ebcaf83ac03ae4ae0c229e41118b6fc7ec5a7a4deb38ec6f0a4
     network_mode: "service:freeswitch"
-    depends_on: [freeswitch]
+    depends_on: [esl-filter]
     user: "10006:10006"
     command:
       - server
       - --listen=0.0.0.0:8022
-      - --target=127.0.0.1:8021
+      - --target=127.0.0.1:8031
       - --cert=/run/secrets/tls.crt
       - --key=/run/secrets/tls.key
       - --cacert=/run/secrets/ca.crt
       - --allow-cn=rec-controller
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10006", gid: "10006", mode: "0400"}
+      - {source: call_insights_tls_crt_freeswitch, target: tls.crt, uid: "10006", gid: "10006", mode: "0400"}
+      - {source: call_insights_tls_key_freeswitch, target: tls.key, uid: "10006", gid: "10006", mode: "0400"}
+
+  esl-proxy-runner:
+    <<: *hardening
+    image: docker.io/ghostunnel/ghostunnel:v1.11.5-distroless@sha256:a3199c5d87b90ebcaf83ac03ae4ae0c229e41118b6fc7ec5a7a4deb38ec6f0a4
+    network_mode: "service:freeswitch"
+    depends_on: [esl-filter]
+    user: "10006:10006"
+    command:
+      - server
+      - --listen=0.0.0.0:8023
+      - --target=127.0.0.1:8032
+      - --cert=/run/secrets/tls.crt
+      - --key=/run/secrets/tls.key
+      - --cacert=/run/secrets/ca.crt
       - --allow-cn=scenario-runner
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10006", gid: "10006", mode: "0400"}
@@ -121,7 +153,7 @@ services:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_rec-controller, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_key_rec-controller, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
-      - {source: call_insights_esl_password, target: esl_password, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_esl_password_rec-controller, target: esl_password, uid: "10001", gid: "10001", mode: "0400"}
 
   tap-receiver:
     <<: *py
@@ -179,18 +211,19 @@ services:
       <<: *py-env
       SCENARIOS_BUILD_DIR: /scenarios-build
       PLAYBACK_DIR: /scenarios
+      ESL_PORT: "8023"
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_scenario-runner, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_key_scenario-runner, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
-      - {source: call_insights_esl_password, target: esl_password, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_esl_password_scenario-runner, target: esl_password, uid: "10001", gid: "10001", mode: "0400"}
 
   # Caddy serving the built UI and proxying /api to api:8000 (verifies the api cert).
   ui:
     <<: *hardening
     build: {context: ., dockerfile: caddy/Containerfile}
     image: localhost/call-insights-ui
-    networks: [internal, edge]
+    networks: [internal]
     user: "10005:10005"
     environment:
       XDG_DATA_HOME: /tmp/caddy
@@ -223,11 +256,15 @@ services:
       - {source: call_insights_tls_key_kamailio, target: kamailio.key, uid: "10004", gid: "10004", mode: "0400"}
       - {source: call_insights_tls_crt_rec-controller, target: rec-controller.crt, uid: "10004", gid: "10004", mode: "0400"}
       - {source: call_insights_tls_key_rec-controller, target: rec-controller.key, uid: "10004", gid: "10004", mode: "0400"}
-      - {source: call_insights_esl_password, target: esl_password, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_esl_password_rec-controller, target: esl_password_rec-controller, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_esl_password_scenario-runner, target: esl_password_scenario-runner, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_tls_crt_scenario-runner, target: scenario-runner.crt, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_tls_key_scenario-runner, target: scenario-runner.key, uid: "10004", gid: "10004", mode: "0400"}
 
 # internal: no route out of the podman network, so no host.containers.internal either.
-# edge: only for published ports (kamailio, freeswitch media, ui) and for the services that
-# need the Mac (tap-receiver, insights-worker: host proxy, model download). podman forwards
+# Published ports work on internal-only networks, so kamailio and ui stay internal.
+# edge: freeswitch (sends RTP to softphones on the LAN) and the services that need the Mac
+# (tap-receiver, insights-worker: host proxy, model download). podman forwards
 # host.containers.internal to the Mac's loopback, so edge containers can also reach Ollama
 # and whisper-server directly; scripts/host-check.sh prints this limit.
 networks:
@@ -265,7 +302,8 @@ secrets:
   call_insights_tls_key_scenario-runner: {external: true}
   call_insights_tls_crt_ui: {external: true}
   call_insights_tls_key_ui: {external: true}
-  call_insights_esl_password: {external: true}
+  call_insights_esl_password_rec-controller: {external: true}
+  call_insights_esl_password_scenario-runner: {external: true}
   call_insights_audio_tap_token: {external: true}
   call_insights_ui_password: {external: true}
   call_insights_session_key: {external: true}

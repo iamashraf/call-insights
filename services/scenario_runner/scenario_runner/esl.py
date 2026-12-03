@@ -130,7 +130,7 @@ async def originate_scenario(
             f"origination_uuid={uuid}",
             "ignore_early_media=true",
             "originate_timeout=30",
-            "rtp_secure_media=mandatory",
+            "rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80",
             "origination_caller_id_number=1900",
             f"sip_h_X-Scenario={scenario_id}",
         ]

@@ -66,6 +66,9 @@ a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubG
     <action>
       <ereg regexp="a=crypto:[0-9]+ AES_CM_128_HMAC_SHA1_80 inline:" search_in="body" check_it="true" assign_to="crypto"/>
       <log message="srtp answer: [$crypto]"/>
+      <!-- A softphone's forged identity headers in its reply must not reach us. -->
+      <ereg regexp="spoofed" search_in="msg" check_it_inverse="true" assign_to="forged_reply"/>
+      <log message="forged reply header: [$forged_reply]"/>
     </action>
   </recv>
   <send><![CDATA[

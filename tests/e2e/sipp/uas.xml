@@ -19,6 +19,7 @@ SIP/2.0 200 OK
 [last_Record-Route:]
 Contact: <[contact]>
 X-Seen: [$forged]
+[xhdr]
 Content-Type: application/sdp
 Content-Length: [len]
 

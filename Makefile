@@ -15,6 +15,7 @@ GITLEAKS_IMG = docker.io/zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb
 TRIVY_IMG    = docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 HADOLINT_IMG = docker.io/hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
 CADDY_IMG    = docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+PY_IMG       = docker.io/library/python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 RUFF_VERSION = 0.17.6
 PIP_AUDIT_VERSION = 2.10.1
 
@@ -78,6 +79,8 @@ test-infra:
 	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
 	$(RUN) --network none $(SRC) --entrypoint sh localhost/call-insights-kamailio tests/e2e/test_kamailio_provision.sh
 	sh tests/e2e/test_host_check.sh
+	$(RUN) --network none -v "$(CURDIR)/freeswitch/esl-filter:/t:ro,Z" -w /t -e PYTHONDONTWRITEBYTECODE=1 $(PY_IMG) \
+	  python -m unittest test_esl_filter
 	$(RUN) --network none $(SRC) docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
 	  sh tests/e2e/test_freeswitch_entrypoint.sh
 	PODMAN="$(PODMAN)" CADDY_IMG=$(CADDY_IMG) sh tests/e2e/test_host_proxy.sh
@@ -110,12 +113,13 @@ e2e-kamailio:
 	$(KTEST) run --rm sipp flood; s3=$$?; \
 	$(MAKE) e2e-clean; [ $$s1 = 0 ] && [ $$s2 = 0 ] && [ $$s3 = 0 ]
 
-# The real FreeSWITCH (needs localhost/freeswitch-base) behind Kamailio, with esl-proxy.
+# The real FreeSWITCH (needs localhost/freeswitch-base) behind Kamailio, with the ESL path
+# (ghostunnel -> esl-filter -> ESL).
 e2e-freeswitch: prompts
 	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
 	$(PODMAN) build -q -t localhost/call-insights-sipp tests/e2e/sipp >/dev/null
-	$(COMPOSE) build freeswitch
-	$(COMPOSE) up -d kamailio freeswitch esl-proxy
+	$(COMPOSE) build freeswitch esl-filter
+	$(COMPOSE) up -d kamailio freeswitch esl-filter esl-proxy esl-proxy-runner
 	sleep 20
 	$(COMPOSE) --profile test run --rm sipp freeswitch; s=$$?; \
 	$(PODMAN) exec call-insights_freeswitch_1 sh -c 'p=$$(cat /run/freeswitch/esl_admin) && \
@@ -135,7 +139,8 @@ e2e-freeswitch: prompts
 	$(RUN) --network call-insights_edge --entrypoint sh localhost/call-insights-sipp -c 'nc -z -w 3 host.containers.internal 11434' \
 	  && echo "note edge network reaches Ollama on the Mac directly (known limit, see host-check)" \
 	  || echo "note edge network did not reach Ollama on 11434 (not running?)"; \
-	$(PODMAN) rm -f -t 2 call-insights_esl-proxy_1 call-insights_freeswitch_1 call-insights_kamailio_1 >/dev/null; exit $$s
+	$(PODMAN) rm -f -t 2 call-insights_esl-proxy_1 call-insights_esl-proxy-runner_1 call-insights_esl-filter_1 \
+	  call-insights_freeswitch_1 call-insights_kamailio_1 >/dev/null; exit $$s
 
 # podman-compose down can hang on this machine; remove the two containers directly.
 e2e-clean:

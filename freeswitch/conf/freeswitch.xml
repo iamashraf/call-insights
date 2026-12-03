@@ -9,7 +9,9 @@
   <!-- SIP address on the compose "internal" network; RTP uses the default-route (edge) address. -->
   <X-PRE-PROCESS cmd="env-set" data="fs_sip_ip=$FS_SIP_IP"/>
   <!-- exec-set trims the trailing newline (preprocess_exec_set). -->
-  <X-PRE-PROCESS cmd="exec-set" data="esl_password=cat /run/secrets/esl_password"/>
+  <!-- One ESL password per client (directory/esl.xml). -->
+  <X-PRE-PROCESS cmd="exec-set" data="esl_password_rec=cat /run/secrets/esl_password_rec-controller"/>
+  <X-PRE-PROCESS cmd="exec-set" data="esl_password_runner=cat /run/secrets/esl_password_scenario-runner"/>
   <X-PRE-PROCESS cmd="exec-set" data="esl_admin_password=cat /run/freeswitch/esl_admin"/>
   <!-- No shell from FreeSWITCH: mod_commands skips system/bg_system/spawn* and mod_dptools
        skips system/bgsystem when these are true at load (their module load functions).
