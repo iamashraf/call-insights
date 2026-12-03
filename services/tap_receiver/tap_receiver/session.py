@@ -58,7 +58,13 @@ class CallSession:
         if not resumed:
             return
         self.next_seq = 0 if last_seq is None else last_seq + 1
-        if not (has_previous and self._reload(previous)):
+        try:
+            reloaded = has_previous and self._reload(previous)
+        except BaseException as e:
+            # discard: a writer left open would publish the partial copy over the previous audio
+            self._file.__exit__(type(e), e, e.__traceback__)
+            raise
+        if not reloaded:
             self._first_may_jump = True
             self._lost(self.next_seq * FRAME_MS, self.next_seq)
         self.reconnects += 1

@@ -18,7 +18,7 @@ from typing import Any, BinaryIO, Protocol
 log = logging.getLogger(__name__)
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-_SOURCE = re.compile(r"softphone|scenario:[a-z0-9][a-z0-9-]{0,63}")
+_SOURCE = re.compile(r"softphone|scenario:(?=.{1,64}$)[a-z0-9]+(-[a-z0-9]+)*")  # as insights.schemas.Source
 # No space, quote or backslash: FreeSWITCH splits API arguments on them (switch_utils.c
 # cleanup_separated_string).
 _UNSAFE = re.compile(r"[^A-Za-z0-9._+@:~%!*()-]")
@@ -233,12 +233,11 @@ class Controller:
             return _sha256(target) if target.is_file() else None
         digest = hashlib.sha256()
         # The source is removed only after a full copy, so an interrupted copy is redone from it.
-        writer = self.storage.open_writer(key)
-        with source.open("rb") as recording:
+        # leaving the writer's block on an error discards the partial copy
+        with source.open("rb") as recording, self.storage.open_writer(key) as writer:
             while chunk := recording.read(1024 * 1024):
                 digest.update(chunk)
                 writer.write(chunk)
-        writer.close()
         try:
             source.unlink()
         except OSError:

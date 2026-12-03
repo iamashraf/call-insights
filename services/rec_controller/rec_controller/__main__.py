@@ -85,7 +85,7 @@ def posters(client: httpx.AsyncClient, api_url: str, jobs_url: str) -> tuple[Pos
 
 def build(env: Mapping[str, str], secrets: Path) -> tuple[EslLink, Controller]:
     tls = _insights("tls").client_context(
-        certfile=secrets / "tls.crt", keyfile=secrets / "tls.key", cafile=secrets / "ca.crt"
+        ca=secrets / "ca.crt", cert=secrets / "tls.crt", key=secrets / "tls.key"
     )
     tap_url = env["TAP_URL"]
     if not re.fullmatch(r"wss://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._/-]*", tap_url):

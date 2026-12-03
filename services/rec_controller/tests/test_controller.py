@@ -179,6 +179,7 @@ def test_hostile_caller_values_cannot_inject(tmp_path: Path) -> None:
         {"Call-Direction": "outbound"},
         {"variable_call_source": ""},
         {"variable_call_source": "scenario:../x"},
+        {"variable_call_source": "scenario:a--b"},
         {"variable_record_path": ""},
         {"Caller-Channel-Answered-Time": "junk", "Caller-Channel-Created-Time": "0"},
         {"Caller-Channel-Answered-Time": "9" * 40, "Caller-Channel-Created-Time": "9" * 40},

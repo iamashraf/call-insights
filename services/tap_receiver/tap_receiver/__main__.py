@@ -26,18 +26,17 @@ def _insights(name: str) -> Any:
 
 def build(env: Mapping[str, str], secrets: Path) -> tuple[TapServer, LiveAnalyzer, ssl.SSLContext]:
     tls = _insights("tls")
-    files = {"certfile": secrets / "tls.crt", "keyfile": secrets / "tls.key", "cafile": secrets / "ca.crt"}
+    files = {"ca": secrets / "ca.crt", "cert": secrets / "tls.crt", "key": secrets / "tls.key"}
     api = httpx.AsyncClient(
         base_url=env["API_INTERNAL_URL"], verify=tls.client_context(**files), timeout=5, trust_env=False
     )
-    redact = str if env.get("PII_REDACTION", "on") == "off" else _insights("redact").redact
     clients = _insights("clients")
     analyzer = LiveAnalyzer(
         _insights("vad").Segmenter,
         clients.transcribe,
         _insights("tone").classify,
         clients.chat_json,
-        redact,
+        _insights("redact").redact,  # honours PII_REDACTION itself
         EventPoster(api),
         max_calls=int(env.get("LIVE_MAX_CALLS", "2")),
     )
@@ -48,9 +47,7 @@ def build(env: Mapping[str, str], secrets: Path) -> tuple[TapServer, LiveAnalyze
         (secrets / "audio_tap_token").read_text().strip(),
         analyzer=analyzer.start,
     )
-    server_context: ssl.SSLContext = tls.server_context(**files)
-    server_context.verify_mode = ssl.CERT_REQUIRED  # the module must present its certificate
-    return tap, analyzer, server_context
+    return tap, analyzer, tls.server_context(**files)
 
 
 async def main() -> None:

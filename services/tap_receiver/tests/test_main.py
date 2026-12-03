@@ -17,7 +17,7 @@ from tap_receiver.events import EventPoster
 
 
 def fake_insights(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
-    def context(*, certfile: Path, keyfile: Path, cafile: Path) -> ssl.SSLContext:
+    def context(*, ca: Path, cert: Path, key: Path) -> ssl.SSLContext:
         return ssl.create_default_context()
 
     modules: dict[str, dict[str, Any]] = {
@@ -42,7 +42,6 @@ def test_build_reads_secrets_and_env(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     tap, analyzer, ssl_context = app.build(env, tmp_path)
     assert analyzer.max_calls == 3
     assert analyzer.redact("x") == "redacted"
-    assert app.build({**env, "PII_REDACTION": "off"}, tmp_path)[1].redact("x") == "x"
 
 
 def test_empty_token_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

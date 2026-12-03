@@ -3,10 +3,12 @@ import json
 import struct
 import time
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
+from pydantic import BaseModel
 from tap_fakes import UUID
-from tap_receiver.live import LiveAnalyzer, LiveCall
+from tap_receiver.live import LiveAnalyzer, LiveCall, SummaryReply
 
 SILENT = bytes(1280)
 CALLER = struct.pack("<hh", 1000, 0) * 320
@@ -37,6 +39,11 @@ class FakeSegmenter:
             self.samples += len(block) // 2
         return out
 
+    def flush(self) -> list[tuple[float, bytes]]:
+        out = [(self.start, bytes(self.speech))] if self.speech else []
+        self.speech.clear()
+        return out
+
 
 class Fakes:
     def __init__(self) -> None:
@@ -51,18 +58,19 @@ class Fakes:
         self.segmenters.append(FakeSegmenter())
         return self.segmenters[-1]
 
-    async def transcribe(self, wav_bytes: bytes) -> str:
+    async def transcribe(self, wav_bytes: bytes) -> list[SimpleNamespace]:
         assert wav_bytes[:4] == b"RIFF"
         if self.hang:
             await asyncio.Event().wait()
-        return self.text
+        return [SimpleNamespace(text=self.text)]
 
     def classify(self, pcm16k: bytes) -> tuple[str, float]:
         return "angry", 0.9
 
-    async def chat_json(self, messages: list[dict[str, str]], schema: dict[str, Any]) -> Any:
+    async def chat_json(self, messages: list[dict[str, str]], schema: type[BaseModel]) -> BaseModel:
         self.chats.append(messages)
-        return {"summary": "card 4111 trouble"} if "summary" in schema["properties"] else self.sentiment
+        raw = {"summary": "card 4111 trouble"} if schema is SummaryReply else self.sentiment
+        return schema.model_validate(raw)
 
     def redact(self, text: str) -> str:
         return text.replace("4111", "[CARD]")
@@ -194,7 +202,7 @@ def test_invalid_llm_output_skips_score_only() -> None:
             {"sentiment": 7, "label": "negative"},
             {"label": "x"},
             "nonsense",
-            {"sentiment": True, "label": "neutral"},
+            {"sentiment": -2, "label": "neutral"},
         ):
             f = Fakes()
             f.sentiment = bad
@@ -220,6 +228,18 @@ def test_redaction_failure_never_leaks_raw_text() -> None:
         call.close()
         await call.wait()
         assert f.posted == [] and f.chats == []
+
+    asyncio.run(main())
+
+
+def test_speech_still_open_at_hangup_is_flushed() -> None:
+    async def main() -> None:
+        f = Fakes()
+        call = start(f.analyzer())
+        call.feed(0, CALLER)
+        call.close()
+        await call.wait()
+        assert f.kinds()[0] == "utterance"
 
     asyncio.run(main())
 

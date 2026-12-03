@@ -302,6 +302,9 @@ def test_hung_live_pipeline_leaves_wav_complete(storage: FakeStorage) -> None:
         def feed(self, pcm16k: bytes) -> list[tuple[float, bytes]]:
             return [(0.0, pcm16k)]
 
+        def flush(self) -> list[tuple[float, bytes]]:
+            return []
+
     analyzer = LiveAnalyzer(
         Segmenter,
         hang,
