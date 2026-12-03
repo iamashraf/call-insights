@@ -11,16 +11,23 @@ FROM ${BASE} AS fs
 
 FROM fs AS tap-on
 ARG MOD_AUDIO_TAP_REF
+# Build stages run as root; the runtime stage sets a non-root user.
+# hadolint ignore=DL3002
 USER root
 WORKDIR /src
+# "audiotap" is a named build context (compose additional_contexts), not a stage.
+# hadolint ignore=DL3022
 COPY --from=audiotap . ./
 RUN echo "mod_audio_tap ${MOD_AUDIO_TAP_REF}" \
  && make && mkdir -p /out/usr/local/freeswitch/mod && make install DESTDIR=/out
 
 FROM fs AS tap-off
+# hadolint ignore=DL3002
 USER root
 RUN mkdir -p /out
 
+# A stage chosen by build arg, not an image.
+# hadolint ignore=DL3006
 FROM tap-${AUDIO_TAP} AS tap
 
 # Runtime: the base's libraries without its compilers. The package list matches the

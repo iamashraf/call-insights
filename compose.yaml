@@ -116,7 +116,11 @@ services:
     <<: *py
     build: {context: ., dockerfile: services/tap_receiver/Containerfile}
     image: localhost/call-insights-tap-receiver
-    volumes: [calls-data:/data/calls]
+    volumes: [calls-data:/data/calls, model-cache:/cache]
+    environment:
+      <<: *py-env
+      HF_HOME: /cache/hf
+      MODELSCOPE_CACHE: /cache/modelscope
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_tap-receiver, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
@@ -141,7 +145,8 @@ services:
     <<: *py
     build: {context: ., dockerfile: services/api/Containerfile}
     image: localhost/call-insights-api
-    volumes: [calls-data:/data/calls]
+    # api reads the scenario YAML; UI_ORIGIN, API_DB and SECRETS_DIR keep their defaults.
+    volumes: [calls-data:/data/calls, "./scenarios:/scenarios:ro,Z"]
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_api, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
@@ -153,7 +158,12 @@ services:
     <<: *py
     build: {context: ., dockerfile: services/scenario_runner/Containerfile}
     image: localhost/call-insights-scenario-runner
-    volumes: [scenarios-build:/scenarios]
+    # YAML from the repo; rendered WAVs go to the volume FreeSWITCH mounts at /scenarios.
+    volumes: ["./scenarios:/scenarios:ro,Z", scenarios-build:/scenarios-build]
+    environment:
+      <<: *py-env
+      SCENARIOS_BUILD_DIR: /scenarios-build
+      PLAYBACK_DIR: /scenarios
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_scenario-runner, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}

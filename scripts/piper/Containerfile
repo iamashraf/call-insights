@@ -1,20 +1,8 @@
-# Piper TTS for the IVR prompts. Voice files are pinned by revision and sha256.
+# Piper TTS for the IVR prompts. The voice is pinned by revision and sha256 (fetch_voice.py).
 FROM docker.io/library/python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
-ARG VOICE_URL=https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/amy/medium
-RUN pip install --no-cache-dir piper-tts==1.8.0 \
- && python - <<'PY'
-import hashlib, urllib.request, os
-os.makedirs("/voices", exist_ok=True)
-want = {
-    "en_US-amy-medium.onnx": "b3a6e47b57b8c7fbe6a0ce2518161a50f59a9cdd8a50835c02cb02bdd6206c18",
-    "en_US-amy-medium.onnx.json": "95a23eb4d42909d38df73bb9ac7f45f597dbfcde2d1bf9526fdeaf5466977d77",
-}
-for name, sha in want.items():
-    data = urllib.request.urlopen(f"{os.environ['VOICE_URL']}/{name}").read()  # noqa: S310 - fixed https URL
-    if hashlib.sha256(data).hexdigest() != sha:
-        raise SystemExit(f"checksum mismatch for {name}")
-    open(f"/voices/{name}", "wb").write(data)
-PY
+RUN pip install --no-cache-dir piper-tts==1.8.0
+COPY fetch_voice.py /tmp/fetch_voice.py
+RUN python /tmp/fetch_voice.py && rm /tmp/fetch_voice.py
 USER 10001:10001
 # Reads text on stdin, writes the WAV to stdout (Piper itself needs a seekable file).
 ENTRYPOINT ["sh", "-c", "python -m piper -m /voices/en_US-amy-medium.onnx -f /tmp/out.wav && cat /tmp/out.wav"]
