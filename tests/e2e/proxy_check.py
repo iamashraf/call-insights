@@ -19,6 +19,9 @@ import time
 import warnings
 
 MARKER = "proxy-log-marker-7f3a"  # the shell test greps the proxy's logs for it
+# Error log lines name the request line and client address (as Caddy's did); the marker goes
+# where secrets and client data travel: cookies, other headers and bodies.
+SECRET = {"Cookie": f"s={MARKER}", "X-Note": MARKER}
 SLOW = 65  # past nginx's 60s default proxy_read_timeout
 failed = False
 
@@ -92,7 +95,6 @@ class Stub(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
-        self.send_header("Server", "stub-upstream/9.9")
         self.end_headers()
         self.wfile.write(out)
 
@@ -146,12 +148,12 @@ def request(addr, cert, method, path, body=None, headers=None, timeout=10, **tls
 
 def tls_checks(addr, cert) -> None:
     port = addr[1]
-    s, _, b = request(addr, cert, "GET", "/", version=ssl.TLSVersion.TLSv1_1, ciphers="DEFAULT:@SECLEVEL=0")
+    s, _, b = request(addr, cert, "GET", "/", headers=SECRET, version=ssl.TLSVersion.TLSv1_1, ciphers="DEFAULT:@SECLEVEL=0")
     check(f"{port}: TLS 1.1 refused", s is None, s)
     for v in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
-        s, _, b = request(addr, cert, "GET", "/", version=v)
+        s, _, b = request(addr, cert, "GET", "/", headers=SECRET, version=v)
         check(f"{port}: {v.name} accepted", s is not None, b)
-    s, _, b = request(addr, cert, "GET", "/", version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-SHA")
+    s, _, b = request(addr, cert, "GET", "/", headers=SECRET, version=ssl.TLSVersion.TLSv1_2, ciphers="ECDHE-ECDSA-AES128-SHA")
     check(f"{port}: TLS 1.2 CBC cipher refused", s is None, s)
 
 
@@ -195,25 +197,25 @@ def host() -> None:
         check(f"a {SLOW}s upstream reply is not cut off", s == 200, (s, b))
 
     def fast() -> None:
-        s, _, b = request(hp, "tap-receiver", "GET", f"/ollama/api/tags?{MARKER}", headers={"X-Forwarded-For": "6.6.6.6"})
+        s, _, b = request(hp, "tap-receiver", "GET", "/ollama/api/tags?q=1", headers={"X-Forwarded-For": "6.6.6.6", **SECRET})
         e = json.loads(b) if s == 200 else {}
-        check("tap-receiver reaches ollama with /ollama stripped", e.get("path") == f"/api/tags?{MARKER}", (s, b))
+        check("tap-receiver reaches ollama with /ollama stripped", e.get("path") == "/api/tags?q=1", (s, b))
         check("client X-Forwarded-For is replaced", e.get("xff") == ["127.0.0.1"], e.get("xff"))
         audio = b"\0" * (5 << 20)
-        s, _, b = request(hp, "insights-worker", "POST", "/whisper/inference", audio, {"X-Note": MARKER})
+        s, _, b = request(hp, "insights-worker", "POST", "/whisper/inference", audio + MARKER.encode(), SECRET)
         e = json.loads(b) if s == 200 else {}
-        check("insights-worker posts 5 MB to whisper with /whisper stripped", (e.get("path"), e.get("len")) == ("/inference", len(audio)), (s, b[:200]))
-        for path in ("/other", "/ollama", "/whisperx/a", "/"):
+        check("insights-worker posts 5 MB to whisper with /whisper stripped", (e.get("path"), e.get("len")) == ("/inference", len(audio) + len(MARKER)), (s, b[:200]))
+        for path in ("/other", "/ollama", "/whisper", "/whisperx/a", "/"):
             s, _, b = request(hp, "tap-receiver", "GET", path)
             check(f"allowed client, {path}: 404", s == 404, s)
-        before = len(Stub.seen)
         for cert in ("api", "nm-upper", "nm-suffix", "nm-prefix", "nm-extra-rdn"):
-            s, _, b = request(hp, cert, "GET", f"/ollama/api/tags?{MARKER}")
+            s, _, b = request(hp, cert, "GET", "/ollama/refused", MARKER.encode(), SECRET)
             check(f"client cert {cert}: 403", s == 403, s)
         for cert in (None, "foreign"):
-            s, _, b = request(hp, cert, "GET", "/ollama/api/tags")
+            s, _, b = request(hp, cert, "GET", "/ollama/refused", MARKER.encode(), SECRET)
             check(f"client cert {cert or 'none'}: no HTTP response", s is None, s)
-        check("refused clients never reach an upstream", len(Stub.seen) == before, Stub.seen[before:])
+        leaked = [p for p in Stub.seen if "refused" in p]
+        check("refused clients never reach an upstream", not leaked, leaked)
         streams(hp, "tap-receiver", "/ollama/stream")
         tls_checks(hp, "tap-receiver")
 
@@ -267,17 +269,17 @@ def ui() -> None:
                 check(f"{path} has the security headers", all(h.get(x) for x in HEADERS), dict(h))
                 check(f"{path} CSP is the app policy", "script-src 'self'" in (h.get("content-security-policy") or ""), h.get("content-security-policy"))
                 check(f"{path} Server header has no version", no_version(h), h.get("server"))
-        s, h, b = request(up, None, "POST", f"/api/x?{MARKER}", b"{}", {"X-Forwarded-For": "6.6.6.6", "Origin": "https://ui:8443", "Cookie": f"s={MARKER}"})
+        s, h, b = request(up, None, "POST", "/api/x?limit=5", MARKER.encode(), {"X-Forwarded-For": "6.6.6.6", "Origin": "https://ui:8443", **SECRET})
         e = json.loads(b) if s == 200 else {}
-        check("/api/ is proxied with the path kept", e.get("path") == f"/api/x?{MARKER}", (s, b[:200]))
+        check("/api/ is proxied with the path kept", e.get("path") == "/api/x?limit=5", (s, b[:200]))
         xff = e.get("xff") or ["?"]
         check("client X-Forwarded-For is replaced by the client address", len(xff) == 1 and "6.6.6.6" not in xff[0], xff)
         check("X-Forwarded-Proto https and Origin passed", (e.get("xfp"), e.get("origin")) == ("https", "https://ui:8443"), e)
         if s == 200:
             check("api responses get no ui CSP", h.get("content-security-policy") is None, h.get("content-security-policy"))
-            check("upstream Server header is not passed", "stub-upstream" not in (h.get("server") or ""), h.get("server"))
+            check("upstream Server header is not passed", "Python" not in (h.get("server") or ""), h.get("server"))
         streams(up, None, "/api/calls/x/stream")
-        s, h, b = request(up, None, "GET", "/api/boom")
+        s, h, b = request(up, None, "POST", "/api/boom", MARKER.encode(), SECRET)
         check("api failure: 502", s == 502, s)
         if s == 502:
             check("502 has the security headers", all(h.get(x) for x in HEADERS), dict(h))

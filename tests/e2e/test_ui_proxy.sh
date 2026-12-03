@@ -49,5 +49,5 @@ $PODMAN rm -f -t 2 $api >/dev/null; stub foreign-api; sleep 2
 check ui-wrong-ca
 $PODMAN rm -f -t 2 $api >/dev/null; stub api; sleep 12
 check ui-recreated
-if $PODMAN logs $ui 2>&1 | grep -q proxy-log-marker; then echo "FAIL request data in proxy logs"; fail=1; else echo "ok   no request data in proxy logs"; fi
+if $PODMAN logs $ui 2>&1 | grep proxy-log-marker; then echo "FAIL request data in proxy logs"; fail=1; else echo "ok   no request data in proxy logs"; fi
 exit $fail

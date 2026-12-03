@@ -34,5 +34,5 @@ sleep 2
 
 $PODMAN run --rm --network container:$name --user 0:0 -v "$t:/c:ro" -v "$PWD/tests/e2e/proxy_check.py:/proxy_check.py:ro" \
   "$UV_IMG" python3 -I /proxy_check.py host || fail=1
-if $PODMAN logs $name 2>&1 | grep -q proxy-log-marker; then echo "FAIL request data in proxy logs"; fail=1; else echo "ok   no request data in proxy logs"; fi
+if $PODMAN logs $name 2>&1 | grep proxy-log-marker; then echo "FAIL request data in proxy logs"; fail=1; else echo "ok   no request data in proxy logs"; fi
 exit $fail
