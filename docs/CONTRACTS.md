@@ -15,38 +15,79 @@
 | scenario-runner HTTP | 8300 | yes | api |
 
 Cert identity = service name (CN and DNS SAN). esl-proxy presents the `freeswitch` cert. host proxy cert is `host-proxy` with SAN host.containers.internal. Certs are mounted at `/run/secrets/{ca.crt,tls.crt,tls.key}`; scripts `pki/dev-ca.sh` creates them as podman secrets.
-Each mTLS server enforces the allowed client names, not only the CA.
+Each mTLS server enforces the allowed client names, not only the CA. The api internal port also requires the certificate CN to be one of its DNS SANs.
+
+Run commands: `python -m api`, `python -m insights_worker`, `python -m rec_controller`, `python -m tap_receiver`, `python -m scenario_runner serve`. Images need the model extras: `tap_receiver[models]`, `insights_worker[models]`, `scenario_runner[piper]`.
 
 ## Secrets (files in /run/secrets) and env
 Secrets: `audio_tap_token`, `esl_password`, `ui_password`, `session_key`, `sip_password_<user>`.
 Env: `DATA_DIR=/data/calls`, `RECORDINGS_DIR=/recordings`, `SCENARIOS_DIR=/scenarios`, `HOST_GATEWAY`, `HOST_LAN_IP`, `OLLAMA_MODEL`, `OLLAMA_URL=https://host.containers.internal:9443/ollama`, `WHISPER_URL=.../whisper`, `API_INTERNAL_URL=https://api:8200`, `JOBS_URL=https://insights-worker:8100/jobs`, `TAP_URL=wss://tap-receiver:9300/tap`, `ESL_HOST=freeswitch`, `ESL_PORT=8022`, `RUNNER_URL=https://scenario-runner:8300`, `LIVE_MAX_CALLS=2`, `PII_REDACTION=on`.
+
+Other env the code reads:
+
+| Env | Read by | Default |
+| --- | --- | --- |
+| `UI_ORIGIN` (comma list of browser origins) | api | `https://localhost:8443`, `https://127.0.0.1:8443`, `https://$HOST_LAN_IP:8443` |
+| `API_DB` | api | `$DATA_DIR/api.sqlite3` |
+| `SECRETS_DIR` | api | `/run/secrets` |
+| `SCENARIOS_BUILD_DIR` (rendered audio) | scenario-runner | `$SCENARIOS_DIR/build` |
+| `PLAYBACK_DIR` (build dir as FreeSWITCH sees it) | scenario-runner | `/scenarios` |
+| `PIPER_VOICES_DIR` | scenario-runner | `/voices` |
+| `MODELSCOPE_CACHE` (writable volume for the tone model) | modelscope library | library default |
+
+Required, with no default: `OLLAMA_MODEL` (tap-receiver, insights-worker), `API_INTERNAL_URL` (tap-receiver, rec-controller), `JOBS_URL` and `TAP_URL` (rec-controller). `HOST_GATEWAY` is for compose only.
+
 Python services run as UID/GID 10001; they share volume calls-data. freeswitch also uses GID 10001 and writes `/recordings` group-readable and group-writable.
 
 ## Call folder `<DATA_DIR>/<yyyy>/<mm>/<dd>/<uuid>/` (UTC date of call start)
-`baseline-stereo.wav`, `tap-stereo.wav`, `tap-stats.json`, `metadata.json`, `insights.json`. Writes are atomic (temp file + rename). `uuid` must match a UUID regex before it touches a path.
+`baseline-stereo.wav`, `tap-stereo.wav`, `tap-stats.json`, `metadata.json`, `insights.json`. Writes are atomic (temp file + rename). `uuid` must match a UUID regex before it touches a path. rec-controller and tap-receiver both date the folder from `call_started_at` (see FreeSWITCH channel contract).
+
+Other files on the shared volume. `Storage.list` hides names that start with a dot.
+
+| File | Owner | Meaning |
+| --- | --- | --- |
+| `<call folder>/.tap-stereo.wav.part` | tap-receiver | audio being written; published at finalize or at the next start |
+| `<call folder>/.tap-stereo.wav.copy` | tap-receiver | temporary copy while a tap reopens |
+| `<call folder>/tap-stereo.unreadable.wav` | tap-receiver | earlier audio that could not be reopened |
+| `.tmp-*` beside any target | `insights.storage` | atomic write in progress |
+| `<DATA_DIR>/pending/<uuid>.json` | rec-controller | answered call not yet completed: `{uuid,source,caller,callee,sip_call_id,started_at,ended_at}` |
+| `<DATA_DIR>/api.sqlite3` | api | default database |
+
+Without a baseline recording there is no `metadata.json` and no job.
 Package `insights` (owned by analysis) exports:
 - `insights.storage.Storage` protocol: `put(key:str,data:bytes)`, `get(key)->bytes`, `open_writer(key)->BinaryIO` (atomic on close), `list(prefix)->list[str]`, `path(key)->Path`; `LocalStorage(root: Path)` rejects traversal. `call_prefix(uuid, started_at: datetime)->str`.
 - `insights.schemas`: pydantic `Metadata`, `TapStats`, `Insights`, `Turn`, `Event`, `Scenario`.
-- `insights.redact.redact(text)->str`; `insights.logging.setup(service)` (JSON lines); `insights.tls.server_context(...)`, `client_context(...)`.
-- `insights.clients`: async `transcribe(wav_bytes)`, `chat_json(messages, schema)`; `insights.tone.classify(pcm16k)->(label, conf)`; `insights.vad.Segmenter(feed(pcm16k)->list[(start_s, pcm)])`.
+- `insights.redact.redact(text)->str`; `insights.logging.setup(service)` (JSON lines); `insights.tls.server_context(...)`, `client_context(...)`, `peer_allowed(peercert, names)`, `allowlist_protocol(names)`.
+- `insights.clients`: async `transcribe(wav_bytes)`, `chat_json(messages, schema)`; `insights.tone`: `await warm()` once at start, then `await classify_async(pcm16k)->(label, conf)` (`classify` is the blocking form); `insights.vad.Segmenter(feed(pcm16k)->list[(start_s, pcm)])`.
 
 ## JSON
 metadata.json: `{call_uuid, sip_call_id, source:"softphone"|"scenario:<id>", caller, callee, started_at, ended_at, duration_s, tap:{status:"ok"|"partial"|"missing", frames_dropped, reconnects}, files:{baseline:{name,sha256}, tap:{name,sha256}|null}}`
 tap-stats.json: `{frames_received, frames_missing, reconnects, gaps:[{at_ms,len_ms}], complete}`
 insights.json: exactly the object in spec B.6.5.
+`insights.schemas` rejects unknown fields. rec-controller truncates `caller`, `callee` and `sip_call_id` to 256 characters; the api accepts that length.
 POST jobs: `{"call_uuid":...}` -> 202.
 
 ## api internal (mTLS)
 POST `/internal/events` body `{type, call_uuid, at, data}`; types and data:
 `call_started{source,caller,callee,started_at}`, `utterance{turn_id,speaker:"caller"|"agent",t,end,text}`, `turn_scored{turn_id,sentiment,label,tone,tone_conf}`, `summary_updated{summary}`, `call_ended{ended_at,duration_s}`, `insights_ready{}`, `insights_failed{reason}`.
+
+| Sender (client certificate) | May send |
+| --- | --- |
+| rec-controller | `call_started`, `call_ended` |
+| tap-receiver | `utterance`, `turn_scored`, `summary_updated` |
+| insights-worker | `insights_ready`, `insights_failed`, `PUT /internal/calls/{uuid}` |
+
+Anything else gets 403. `turn_id` is an integer made from the turn's start time and channel. It is unique in a call and rises with time, but is not consecutive. The api stores and returns it as a string. Live `t` and `end` count from tap start; `insights.json` counts from the start of the recording.
+
 PUT `/internal/calls/{uuid}` `{outcome, overall_sentiment, dominant_tone, summary_short, storage_prefix}`. api reads insights.json from storage.
 
 ## api public
-As spec B.6.7. `WS /api/live` sends the Event object above. `status`: `in_progress|processing|ready|failed`. List item: `{uuid,source,caller,callee,started_at,duration,status,outcome,overall_sentiment,dominant_tone,summary_short}`. Detail: `{call: <item>, insights: Insights|null, live_turns: [...], summary: str|null}`. CSRF: `GET /api/auth/session` returns `{csrf_token}`; send header `X-CSRF-Token`.
+As spec B.6.7. `WS /api/live` sends the Event object above. `status`: `in_progress|processing|ready|failed`. List item: `{uuid,source,caller,callee,started_at,duration,status,outcome,overall_sentiment,dominant_tone,summary_short}`. Detail: `{call: <item>, insights: Insights|null, live_turns: [...], summary: str|null}`. CSRF: `GET /api/auth/session` returns `{csrf_token}`; send header `X-CSRF-Token`. Requests the UI makes by itself send `X-Auto-Request: 1`, which does not extend the session.
 
 ## scenario-runner
 HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m scenario_runner render|run <id>`. YAML in `scenarios/` per spec B.6.8 plus `description`.
 
 ## FreeSWITCH channel contract
 Inbound legs set channel variables `call_source` (`softphone` or `scenario:<id>`) and `record_path`. Only those legs are tapped. Recording: `/recordings/<uuid>.wav`.
+rec-controller sends `bgapi audio_tap <uuid> start <TAP_URL> {"metadata":{call_source,caller,callee,sip_call_id,call_started_at}}` and `bgapi uuid_exists <uuid>`. An ESL allow list must permit both. tap-receiver uses `call_started_at` if it is within a day of the tap's `started_at`.
 Module: https://github.com/iamashraf/mod_audio_tap at build arg `MOD_AUDIO_TAP_REF`, passed as a local build context named `audiotap` (repo is private; no git credentials in images). Base image `localhost/freeswitch-base:1.11.4` built by `make base` in that repo (FreeSWITCH prefix and libwebsockets installed, with headers and pkg-config).
