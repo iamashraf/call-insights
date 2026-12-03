@@ -1,0 +1,39 @@
+# Overlay for `make e2e-fake`: the live tap path with fake model endpoints.
+# Every model URL points at fake-models (alias host-proxy, it presents the host-proxy cert),
+# never at the Mac (host.containers.internal:9443, Ollama 11434, whisper 8178).
+# tap-receiver and insights-worker lose the edge network, so a missed URL cannot leave the VM.
+x-fake-urls: &fake-urls
+  HOST_GATEWAY: host-proxy
+  OLLAMA_URL: https://host-proxy:9000/ollama
+  WHISPER_URL: https://host-proxy:9000/whisper
+
+services:
+  fake-models:
+    image: localhost/call-insights-api
+    profiles: [fake]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    user: "10001:10001"
+    networks:
+      internal: {aliases: [host-proxy]}
+    volumes: ["./tests/e2e/fake:/fake:ro,z"]
+    entrypoint: ["python", "/fake/fake_models.py"]
+    secrets:
+      - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_crt_host-proxy, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
+      - {source: call_insights_tls_key_host-proxy, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
+
+  rec-controller: {environment: *fake-urls}
+  api: {environment: *fake-urls}
+  scenario-runner: {environment: *fake-urls}
+  tap-receiver:
+    environment: *fake-urls
+    networks: !override [internal]
+  insights-worker:
+    environment: *fake-urls
+    networks: !override [internal]
+
+secrets:
+  call_insights_tls_crt_host-proxy: {external: true}
+  call_insights_tls_key_host-proxy: {external: true}

@@ -141,6 +141,16 @@ e2e-freeswitch: prompts
 	$(PODMAN) rm -f -t 2 call-insights_esl-proxy_1 call-insights_esl-proxy-runner_1 call-insights_esl-filter_1 \
 	  call-insights_freeswitch_1 call-insights_kamailio_1 >/dev/null; exit $$s
 
+# Live audio from mod_audio_tap through rec-controller, tap-receiver, insights-worker and api,
+# with fake model endpoints (tests/e2e/fake). Needs AUDIO_TAP=on and AUDIO_TAP_SRC.
+.PHONY: e2e-fake
+e2e-fake: prompts
+	@[ "$(AUDIO_TAP)" = on ] || { echo "e2e-fake: set AUDIO_TAP=on and AUDIO_TAP_SRC"; exit 1; }
+	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
+	$(PODMAN) build -q -t localhost/call-insights-sipp tests/e2e/sipp >/dev/null
+	FAKE="$(COMPOSE) -f compose.yaml -f tests/e2e/fake/compose.fake.yaml --profile fake" RUN="$(RUN)" \
+	  PODMAN="$(PODMAN)" sh tests/e2e/fake/run.sh
+
 # podman-compose down can hang on this machine; remove the two containers directly.
 e2e-clean:
 	-$(PODMAN) rm -f -t 2 call-insights_kamailio_1 call-insights_fake-freeswitch_1 >/dev/null

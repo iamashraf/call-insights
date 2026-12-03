@@ -168,5 +168,15 @@ Content-Length: 5"
   esl_wrong_port() { esl_out rec-controller 8023 "userauth rec-controller@esl:$PR"; grep -q '+OK accepted' /tmp/esl.out; }
   expect 1 "the scenario-runner ESL port refuses the rec-controller cert" esl_wrong_port
   ;;
+tapcall)
+  # make e2e-fake: one scenario loopback call (tests/e2e/fake), originated as scenario-runner does.
+  U=$(cat /proc/sys/kernel/random/uuid)
+  OV="origination_uuid=$U,ignore_early_media=true,originate_timeout=30,rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80,origination_caller_id_number=1900,sip_h_X-Scenario=tapcheck"
+  { printf 'userauth scenario-runner@esl:%s\n\n' "$(cat "$SEC/esl_password_scenario-runner")"; sleep 1
+    printf 'bgapi originate {%s}sofia/generator/5000@kamailio:5062;transport=tls &playback(/scenarios/tapcheck/caller.wav)\n\n' "$OV"; sleep 2
+  } | timeout 8 openssl s_client -quiet -connect freeswitch:8023 -servername freeswitch -verify_return_error \
+      -CAfile "$SEC/ca.crt" -cert "$SEC/scenario-runner.crt" -key "$SEC/scenario-runner.key" >/tmp/out 2>/dev/null
+  if grep -q 'Reply-Text: +OK Job-UUID' /tmp/out; then pass "originate $U accepted"; else flunk "originate $U accepted"; fi
+  ;;
 esac
 exit $fail
