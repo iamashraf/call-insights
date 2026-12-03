@@ -19,9 +19,12 @@ import time
 import warnings
 
 MARKER = "proxy-log-marker-7f3a"  # the shell test greps the proxy's logs for it
-# Error log lines name the request line and client address by design; the marker goes
-# where secrets and client data travel: cookies, other headers and bodies.
-SECRET = {"Cookie": f"s={MARKER}", "X-Note": MARKER}
+# Error log lines name the request line, client address and Referer by design, so requests
+# that end in an error carry the marker only in cookies, other headers and bodies (SECRET).
+# Successful requests also carry it in the query string and Referer (ACCESS): those reach the
+# logs only through an access log.
+SECRET = {"Cookie": f"s={MARKER}", "X-Note": MARKER, "User-Agent": MARKER}
+ACCESS = {"Referer": f"https://referer.test/{MARKER}", **SECRET}
 SLOW = 65  # past nginx's 60s default proxy_read_timeout
 failed = False
 
@@ -48,7 +51,10 @@ class Stub(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self.handle_any()
 
+    do_PUT = do_DELETE = do_POST
+
     def handle_any(self) -> None:
+        t0 = time.time()  # headers are in, the body may not be
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
         Stub.seen.append(self.path)
         if self.path.endswith("/boom"):
@@ -70,9 +76,9 @@ class Stub(http.server.BaseHTTPRequestHandler):
             time.sleep(2)
             self.close_connection = True
             return
-        if self.path.endswith("/slow"):
+        if self.path.endswith(("/slow", "mode=slow")):
             time.sleep(SLOW)
-        if self.path.endswith("/stream"):
+        if self.path.endswith(("/stream", "mode=stream")):
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
             self.send_header("Transfer-Encoding", "chunked")
@@ -90,6 +96,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
             "xff": self.headers.get_all("x-forwarded-for"),
             "xfp": self.headers.get("x-forwarded-proto"),
             "origin": self.headers.get("origin"),
+            "t0": t0,
         }
         out = json.dumps(echo).encode()
         self.send_response(200)
@@ -156,10 +163,10 @@ def tls_checks(addr, cert) -> None:
     check(f"{port}: TLS 1.2 CBC cipher refused", s is None, s)
 
 
-def streams(addr, cert, path) -> None:
+def streams(addr, cert, path, method="GET") -> None:
     conn = connect(addr, ctx(cert), 15)
     t0 = time.monotonic()
-    conn.request("GET", path)
+    conn.request(method, path)
     r = conn.getresponse()
     first = r.read(3)
     t1 = time.monotonic() - t0
@@ -167,6 +174,22 @@ def streams(addr, cert, path) -> None:
     t2 = time.monotonic() - t0
     conn.close()
     check(f"{path} streams (first chunk before the 2s pause)", first == b"one" and t1 < 1.5 <= t2, (first, rest, t1, t2))
+
+
+def unbuffered(addr, cert, path) -> None:
+    """The upstream must get the request before the client has sent the whole body."""
+    conn = connect(addr, ctx(cert), 15)
+    conn.putrequest("POST", path)
+    conn.putheader("Content-Length", "1000")
+    conn.endheaders()
+    conn.send(b"x" * 500)
+    time.sleep(2)
+    done = time.time()
+    conn.send(b"x" * 500)
+    r = conn.getresponse()
+    e = json.loads(r.read()) if r.status == 200 else {}
+    conn.close()
+    check(f"{path}: request body streamed to the upstream, not buffered", e.get("t0", done) < done - 1, (r.status, e))
 
 
 def run_parallel(*fns) -> None:
@@ -186,36 +209,63 @@ def run_parallel(*fns) -> None:
 # --- host proxy ----------------------------------------------------------------------------
 
 
+# What tap-receiver and insights-worker call (services/insights/insights/clients.py).
+CALLS = (("POST", "/ollama/api/chat", "/api/chat"), ("POST", "/whisper/inference", "/inference"))
+REFUSED = (
+    ("GET", "/ollama/api/chat"),
+    ("POST", "/ollama/api/pull"),
+    ("DELETE", "/ollama/api/delete"),
+    ("POST", "/ollama/api/create"),
+    ("POST", "/ollama/api/generate"),
+    ("GET", "/ollama/api/tags"),
+    ("POST", "/ollama/api/chat/x"),
+    ("POST", "/OLLAMA/api/chat"),
+    ("POST", "/ollama"),
+    ("POST", "/whisper/load"),
+    ("POST", "/whisper/inference/../load"),
+    ("PUT", "/whisper/inference"),
+    ("GET", "/whisper/inference"),
+    ("POST", "/whisper/"),
+    ("GET", "/other"),
+    ("GET", "/"),
+)
+
+
 def host() -> None:
     serve(11434)
     serve(8178)
     hp = ("127.0.0.1", 9443, "host.containers.internal")
 
     def slow() -> None:
-        s, _, b = request(hp, "insights-worker", "POST", "/ollama/api/chat/slow", b"{}", timeout=SLOW + 30)
+        s, _, b = request(hp, "insights-worker", "POST", "/ollama/api/chat?mode=slow", b"{}", timeout=SLOW + 30)
         check(f"a {SLOW}s upstream reply is not cut off", s == 200, (s, b))
 
     def fast() -> None:
-        s, _, b = request(hp, "tap-receiver", "GET", "/ollama/api/tags?q=1", headers={"X-Forwarded-For": "6.6.6.6", **SECRET})
-        e = json.loads(b) if s == 200 else {}
-        check("tap-receiver reaches ollama with /ollama stripped", e.get("path") == "/api/tags?q=1", (s, b))
-        check("client X-Forwarded-For is replaced", e.get("xff") == ["127.0.0.1"], e.get("xff"))
+        for cn in ("tap-receiver", "insights-worker"):
+            for method, path, upstream in CALLS:
+                s, _, b = request(hp, cn, method, f"{path}?m={MARKER}", b"{}", {"X-Forwarded-For": "6.6.6.6", **ACCESS})
+                e = json.loads(b) if s == 200 else {}
+                check(f"{cn} {method} {path} reaches {upstream}", e.get("path") == f"{upstream}?m={MARKER}", (s, b))
+                check(f"{cn} {method} {path}: client X-Forwarded-For is replaced", e.get("xff") == ["127.0.0.1"], e.get("xff"))
         audio = b"\0" * (5 << 20)
         s, _, b = request(hp, "insights-worker", "POST", "/whisper/inference", audio + MARKER.encode(), SECRET)
         e = json.loads(b) if s == 200 else {}
-        check("insights-worker posts 5 MB to whisper with /whisper stripped", (e.get("path"), e.get("len")) == ("/inference", len(audio) + len(MARKER)), (s, b[:200]))
-        for path in ("/other", "/ollama", "/whisper", "/whisperx/a", "/"):
-            s, _, b = request(hp, "tap-receiver", "GET", path)
-            check(f"allowed client, {path}: 404", s == 404, s)
+        check("a 5 MB whisper upload passes", e.get("len") == len(audio) + len(MARKER), (s, b[:200]))
+        for cn in ("tap-receiver", "insights-worker"):
+            for method, path in REFUSED:
+                s, _, b = request(hp, cn, method, f"{path}?refused", MARKER.encode(), SECRET)
+                check(f"{cn} {method} {path}: 404", s == 404, s)
         for cert in ("api", "nm-upper", "nm-suffix", "nm-prefix", "nm-extra-rdn"):
-            s, _, b = request(hp, cert, "GET", "/ollama/refused", MARKER.encode(), SECRET)
+            s, _, b = request(hp, cert, "POST", "/ollama/api/chat?refused", MARKER.encode(), SECRET)
             check(f"client cert {cert}: 403", s == 403, s)
         for cert in (None, "foreign"):
-            s, _, b = request(hp, cert, "GET", "/ollama/refused", MARKER.encode(), SECRET)
+            s, _, b = request(hp, cert, "POST", "/ollama/api/chat?refused", MARKER.encode(), SECRET)
             check(f"client cert {cert or 'none'}: no HTTP response", s is None, s)
         leaked = [p for p in Stub.seen if "refused" in p]
-        check("refused clients never reach an upstream", not leaked, leaked)
-        streams(hp, "tap-receiver", "/ollama/stream")
+        check("refused requests never reach an upstream", not leaked, leaked)
+        streams(hp, "tap-receiver", "/ollama/api/chat?mode=stream", "POST")
+        unbuffered(hp, "insights-worker", "/whisper/inference")
+        unbuffered(hp, "tap-receiver", "/ollama/api/chat")
         tls_checks(hp, "tap-receiver")
 
     run_parallel(slow, fast)
@@ -261,16 +311,16 @@ def ui() -> None:
         sock.close()
 
     def rest() -> None:
-        for path in ("/", "/calls/abc"):
-            s, h, b = request(up, None, "GET", path)
+        for path in (f"/?m={MARKER}", "/calls/abc"):
+            s, h, b = request(up, None, "GET", path, headers=ACCESS)
             check(f"{path} serves index.html", s == 200 and b"ui-test-index" in b, (s, b[:80]))
             if s == 200:
                 check(f"{path} has the security headers", all(h.get(x) for x in HEADERS), dict(h))
                 check(f"{path} CSP is the app policy", "script-src 'self'" in (h.get("content-security-policy") or ""), h.get("content-security-policy"))
                 check(f"{path} Server header has no version", no_version(h), h.get("server"))
-        s, h, b = request(up, None, "POST", "/api/x?limit=5", MARKER.encode(), {"X-Forwarded-For": "6.6.6.6", "Origin": "https://ui:8443", **SECRET})
+        s, h, b = request(up, None, "POST", f"/api/x?limit=5&m={MARKER}", MARKER.encode(), {"X-Forwarded-For": "6.6.6.6", "Origin": "https://ui:8443", **ACCESS})
         e = json.loads(b) if s == 200 else {}
-        check("/api/ is proxied with the path kept", e.get("path") == "/api/x?limit=5", (s, b[:200]))
+        check("/api/ is proxied with the path kept", e.get("path") == f"/api/x?limit=5&m={MARKER}", (s, b[:200]))
         xff = e.get("xff") or ["?"]
         check("client X-Forwarded-For is replaced by the client address", len(xff) == 1 and "6.6.6.6" not in xff[0], xff)
         check("X-Forwarded-Proto https and Origin passed", (e.get("xfp"), e.get("origin")) == ("https", "https://ui:8443"), e)
@@ -278,6 +328,7 @@ def ui() -> None:
             check("api responses get no ui CSP", h.get("content-security-policy") is None, h.get("content-security-policy"))
             check("upstream Server header is not passed", "Python" not in (h.get("server") or ""), h.get("server"))
         streams(up, None, "/api/calls/x/stream")
+        unbuffered(up, None, "/api/upload")
         s, h, b = request(up, None, "POST", "/api/boom", MARKER.encode(), SECRET)
         check("api failure: 502", s == 502, s)
         if s == 502:
