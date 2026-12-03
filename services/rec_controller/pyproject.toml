@@ -2,7 +2,10 @@
 name = "rec_controller"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["insights"]
+dependencies = ["insights", "httpx>=0.27,<1"]
+
+[dependency-groups]
+dev = ["pytest", "ruff", "mypy"]
 
 [tool.uv.sources]
 insights = { workspace = true }

@@ -1,0 +1,109 @@
+"""audio-tap.v1 parsing (mod_audio_tap docs/PROTOCOL.md). Every input is hostile."""
+
+import json
+import re
+import struct
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+SUBPROTOCOL = "audio-tap.v1"
+PCM_BYTES = 1280  # 16000 / 50 * 2 channels * 2 bytes
+_HEADER = struct.Struct(">BBHIQ")
+UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_FORMAT = {"encoding": "L16", "rate": 16000, "channels": 2, "layout": ["caller", "agent"], "frame_ms": 20}
+_EVENTS = {"pause", "resume", "dtmf", "hold", "unhold"}
+
+
+class ProtocolError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Frame:
+    seq: int
+    ts_ms: int
+    pcm: bytes
+
+
+@dataclass(frozen=True)
+class Start:
+    call_uuid: str
+    call_started_at: datetime  # UTC; selects the call folder
+    resumed: bool
+    last_seq: int | None
+
+
+@dataclass(frozen=True)
+class TapEvent:
+    event: str
+
+
+@dataclass(frozen=True)
+class Stop:
+    pass
+
+
+def parse_frame(data: bytes) -> Frame:
+    if len(data) != _HEADER.size + PCM_BYTES:
+        raise ProtocolError("bad frame length")
+    version, flags, reserved, seq, ts_ms = _HEADER.unpack_from(data)
+    if version != 1 or flags & ~1 or reserved:
+        raise ProtocolError("bad frame header")
+    return Frame(seq, ts_ms, data[_HEADER.size :])
+
+
+def _time(value: object) -> datetime | None:
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed.astimezone(UTC) if parsed.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def parse_text(text: str) -> Start | TapEvent | Stop:
+    try:
+        msg = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise ProtocolError("bad JSON") from e
+    if not isinstance(msg, dict):
+        raise ProtocolError("not an object")
+    kind = msg.get("type")
+    if kind == "stop":
+        return Stop()
+    if kind == "event":
+        event = msg.get("event")
+        if not isinstance(event, str) or event not in _EVENTS:
+            raise ProtocolError("unknown event")
+        return TapEvent(event)
+    if kind != "start":
+        raise ProtocolError("unknown type")
+    return _parse_start(msg)
+
+
+def _parse_start(msg: dict[str, object]) -> Start:
+    version, uuid = msg.get("version"), msg.get("call_uuid")
+    resumed, last_seq, metadata = msg.get("resumed"), msg.get("last_seq"), msg.get("metadata")
+    if type(version) is not int or version != 1:
+        raise ProtocolError("unsupported version")
+    if msg.get("tap") != "default":
+        raise ProtocolError("unsupported tap name")
+    if not isinstance(uuid, str) or not UUID_RE.fullmatch(uuid):
+        raise ProtocolError("bad call_uuid")
+    if msg.get("format") != _FORMAT:
+        raise ProtocolError("unsupported format")
+    if not isinstance(resumed, bool):
+        raise ProtocolError("bad resumed")
+    if last_seq is not None and (type(last_seq) is not int or not 0 <= last_seq < 2**32):
+        raise ProtocolError("bad last_seq")
+    if not isinstance(metadata, dict):
+        raise ProtocolError("bad metadata")
+    tap_started = _time(msg.get("started_at"))
+    if tap_started is None:
+        raise ProtocolError("bad started_at")
+    # rec-controller passes the call start so both services pick the same UTC date folder.
+    call_started = _time(metadata.get("call_started_at"))
+    if call_started is None or abs(call_started - tap_started) > timedelta(days=1):
+        call_started = tap_started
+    return Start(uuid.lower(), call_started, resumed, last_seq)
