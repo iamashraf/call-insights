@@ -1,0 +1,460 @@
+import asyncio
+import json
+import ssl
+import threading
+import time
+import wave
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import pytest
+import trustme
+from tap_fakes import UUID, FakeStorage, call_prefix, frame, start_msg
+from tap_receiver.live import LiveAnalyzer, LiveCall
+from tap_receiver.protocol import parse_frame
+from tap_receiver.server import TapServer
+from tap_receiver.session import CallSession
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatus
+
+TOKEN = "t0ken-for-tests"
+PREFIX = f"2026/12/02/{UUID}"
+CA = trustme.CA()
+
+
+def server_ssl() -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    CA.issue_cert("localhost").configure_cert(ctx)
+    CA.configure_trust(ctx)
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx
+
+
+def client_ssl(name: str | None = "freeswitch") -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    CA.configure_trust(ctx)
+    if name:
+        CA.issue_cert(name).configure_cert(ctx)
+    return ctx
+
+
+Dial = Callable[..., Any]
+
+
+def run(storage: FakeStorage, scenario: Callable[[Dial, TapServer], Awaitable[None]], **kw: Any) -> None:
+    async def main() -> None:
+        tap = TapServer(storage, call_prefix, TOKEN, **{"resume_grace": 0.2, "start_timeout": 0.5, **kw})
+        server = await tap.serve("localhost", 0, server_ssl())
+        port = server.sockets[0].getsockname()[1]
+
+        def dial(
+            token: str | None = TOKEN,
+            name: str | None = "freeswitch",
+            path: str = "/tap",
+            subprotocols: list[str] | None = None,
+        ) -> connect:
+            return connect(
+                f"wss://localhost:{port}{path}",
+                ssl=client_ssl(name),
+                subprotocols=["audio-tap.v1"] if subprotocols is None else subprotocols,  # type: ignore[arg-type,list-item]
+                additional_headers={"Authorization": f"Bearer {token}"} if token else {},
+            )
+
+        try:
+            async with asyncio.timeout(10):
+                await scenario(dial, tap)
+        finally:
+            await tap.close()
+
+    asyncio.run(main())
+
+
+def stats(storage: FakeStorage) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(storage.path(f"{PREFIX}/tap-stats.json").read_bytes())
+    return data
+
+
+def frames_in_wav(storage: FakeStorage) -> int:
+    with wave.open(str(storage.path(f"{PREFIX}/tap-stereo.wav"))) as w:
+        return int(w.getnframes()) // 320
+
+
+async def until(cond: Callable[[], bool]) -> None:
+    while not cond():  # noqa: ASYNC110 - polling test state
+        await asyncio.sleep(0.01)
+
+
+def done(storage: FakeStorage) -> bool:
+    return storage.path(f"{PREFIX}/tap-stats.json").exists()
+
+
+async def send(ws: ClientConnection, *seqs: int) -> None:
+    for i in seqs:
+        await ws.send(frame(i))
+
+
+async def closed(ws: ClientConnection) -> int:
+    with pytest.raises(ConnectionClosed):
+        await ws.recv()
+    assert ws.close_code is not None
+    return ws.close_code
+
+
+def test_call_end_to_end(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            assert ws.subprotocol == "audio-tap.v1"
+            assert ws.response is not None
+            assert "Sec-WebSocket-Extensions" not in ws.response.headers  # no compression
+            await ws.send(start_msg())
+            await send(ws, 0, 1)
+            await ws.send('{"type":"event","event":"dtmf","ts_ms":40,"digit":"5","duration_ms":160}')
+            await ws.send('{"type":"stop","reason":"hangup","frames_sent":2,"frames_dropped":0}')
+            await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 2
+        assert stats(storage)["complete"] is True
+
+    run(storage, scenario)
+
+
+@pytest.mark.parametrize(
+    ("kw", "status"),
+    [
+        ({"token": None}, 401),
+        ({"token": "wrong"}, 401),
+        ({"token": TOKEN + "x"}, 401),
+        ({"name": "api"}, 403),
+        ({"path": "/other"}, 404),
+        ({"subprotocols": []}, 400),
+        ({"subprotocols": ["chat"]}, 400),
+    ],
+)
+def test_handshake_refused(storage: FakeStorage, kw: dict[str, Any], status: int) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        with pytest.raises(InvalidStatus) as e:
+            async with dial(**kw):
+                pass
+        assert e.value.response.status_code == status
+
+    run(storage, scenario)
+
+
+def test_no_client_certificate_refused(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        with pytest.raises((OSError, InvalidMessage)):  # the TLS handshake fails; never an upgrade
+            async with dial(name=None):
+                pytest.fail("connected without a client certificate")
+
+    run(storage, scenario)
+
+
+@pytest.mark.parametrize("first", [frame(0), '{"type":"stop","reason":"x"}', "junk", start_msg(version=9)])
+def test_first_message_must_be_valid_start(storage: FakeStorage, first: str | bytes) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(first)
+            assert await closed(ws) == 1008
+        assert not storage.path(PREFIX).exists()
+
+    run(storage, scenario)
+
+
+def test_start_timeout(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            assert await closed(ws) == 1008
+
+    run(storage, scenario)
+
+
+@pytest.mark.parametrize("bad", [b"junk", frame(1, flags=4), "junk", start_msg(), b"x" * 70000])
+def test_bad_input_mid_call_closes_and_keeps_audio(storage: FakeStorage, bad: str | bytes) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+            await ws.send(bad)
+            assert await closed(ws) in (1008, 1009)
+        await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 1
+        assert stats(storage)["complete"] is False
+
+    run(storage, scenario)
+
+
+def test_resume_after_disconnect(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0, 1)
+        assert not done(storage)
+        async with dial() as ws:
+            await ws.send(start_msg(resumed=True, last_seq=1))
+            await send(ws, 4)
+            await ws.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 5
+        assert stats(storage) == {
+            "frames_received": 3,
+            "frames_missing": 2,
+            "reconnects": 1,
+            "gaps": [{"at_ms": 40, "len_ms": 40}],
+            "complete": True,
+        }
+
+    run(storage, scenario, resume_grace=5)
+
+
+def test_resumed_start_takes_over_half_open_connection(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as old, dial() as new:
+            await old.send(start_msg())
+            await send(old, 0)
+            await asyncio.sleep(0.1)
+            await new.send(start_msg(resumed=True, last_seq=0))
+            await closed(old)
+            await send(new, 1)
+            await new.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 2
+
+    run(storage, scenario)
+
+
+def test_fresh_start_cannot_overwrite_live_call(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as first, dial() as second:
+            await first.send(start_msg())
+            await send(first, 0)
+            await asyncio.sleep(0.1)
+            await second.send(start_msg())
+            assert await closed(second) == 1008
+            await send(first, 1)
+            await first.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 2
+
+    run(storage, scenario)
+
+
+def test_storage_failure_closes_only_that_tap(storage: FakeStorage) -> None:
+    real = storage.path
+
+    def broken(key: str) -> Any:
+        raise OSError("disk full")
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        storage.path = broken  # type: ignore[method-assign]
+        async with dial() as ws:
+            await ws.send(start_msg())
+            assert await closed(ws) == 1011
+        storage.path = real  # type: ignore[method-assign]
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await ws.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: done(storage))
+
+    run(storage, scenario)
+
+
+def test_shutdown_finalizes_live_calls(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+            await asyncio.sleep(0.1)
+            await tap.close()
+        assert frames_in_wav(storage) == 1
+        assert stats(storage)["complete"] is False
+
+    run(storage, scenario, resume_grace=60)
+
+
+class HungCall:
+    def __init__(self) -> None:
+        self.fed = 0
+        self.closed = False
+
+    def feed(self, offset: int, pcm: bytes) -> None:
+        self.fed += 1
+        raise RuntimeError("analysis broke")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_analysis_errors_do_not_touch_audio(storage: FakeStorage) -> None:
+    call = HungCall()
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0, 1, 2)
+            await ws.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 3
+        assert call.fed == 3 and call.closed
+
+    run(storage, scenario, analyzer=lambda uuid: call)
+
+
+def test_hung_live_pipeline_leaves_wav_complete(storage: FakeStorage) -> None:
+    async def hang(*args: Any) -> Any:
+        await asyncio.Event().wait()
+
+    class Segmenter:
+        def feed(self, pcm16k: bytes) -> list[tuple[float, bytes]]:
+            return [(0.0, pcm16k)]
+
+        def flush(self) -> list[tuple[float, bytes]]:
+            return []
+
+    analyzer = LiveAnalyzer(
+        Segmenter,
+        hang,
+        lambda pcm: ("neutral", 1.0),
+        hang,
+        str,
+        hang,
+        queue_frames=5,
+        utterance_queue=1,
+        drain_timeout=0.1,
+        stage_timeout=60,
+    )
+    calls: list[LiveCall] = []
+
+    def start(uuid: str) -> LiveCall | None:
+        call = analyzer.start(uuid)
+        assert call
+        calls.append(call)
+        return call
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, *range(500))
+            await ws.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 500
+        await calls[0].wait()
+        assert analyzer.active == 0
+
+    run(storage, scenario, analyzer=start)
+
+
+def test_pause_events_and_unknown_messages(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+            await ws.send('{"type":"event","event":"pause","ts_ms":20}')
+            await ws.send('{"type":"later","x":1}')
+            await ws.send('{"type":"event","event":"resume","ts_ms":1020}')
+            await ws.send(frame(1, ts=1020))
+            await ws.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: done(storage))
+        assert stats(storage)["frames_missing"] == 0
+        assert frames_in_wav(storage) == 52
+
+    run(storage, scenario)
+
+
+def test_shutdown_saves_audio_before_waiting_for_peers(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+            await asyncio.sleep(0.1)
+            assert tap._server
+            released = asyncio.Event()
+            real = tap._server.wait_closed
+
+            async def slow_peer() -> None:
+                await released.wait()
+                await real()
+
+            tap._server.wait_closed = slow_peer  # type: ignore[method-assign]
+            closing = asyncio.create_task(tap.close())
+            try:
+                async with asyncio.timeout(2):
+                    await until(lambda: done(storage))
+                assert not closing.done()
+            finally:
+                released.set()
+            await closing
+
+    run(storage, scenario, resume_grace=60)
+
+
+OTHER = "7f1c2b3a-1111-4222-8333-944455556666"
+
+
+@pytest.mark.parametrize("slow", ["finalize", "_reload"])
+def test_slow_disk_work_does_not_stall_other_taps(
+    storage: FakeStorage, monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    release, entered = threading.Event(), threading.Event()
+    stalled: list[bool] = []
+    real = getattr(CallSession, slow)
+
+    def blocking(self: CallSession, *args: Any) -> Any:
+        if UUID in str(self._wav_path):
+            entered.set()
+            stalled.append(not release.wait(2))  # True: nothing else ran to release us
+        return real(self, *args)
+
+    monkeypatch.setattr(CallSession, slow, blocking)
+    if slow == "_reload":
+        first = CallSession(storage, PREFIX)
+        first.finalize(complete=False)
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as a, dial() as b:
+            await a.send(start_msg(resumed=slow == "_reload"))
+            await a.send('{"type":"stop","reason":"hangup"}')
+            await until(entered.is_set)
+            await b.send(start_msg(call_uuid=OTHER))
+            await send(b, 0)
+            await b.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: storage.path(f"2026/12/02/{OTHER}/tap-stats.json").exists())
+            release.set()
+            await until(lambda: len(stalled) == 1)
+
+    run(storage, scenario)
+    assert stalled == [False]
+
+
+def test_late_resume_waits_for_the_finalize_in_progress(
+    storage: FakeStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = CallSession.finalize
+
+    def slow(self: CallSession, complete: bool) -> None:
+        time.sleep(0.2)
+        real(self, complete)
+
+    monkeypatch.setattr(CallSession, "finalize", slow)
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+        await asyncio.sleep(0.1)  # grace 0.05 s has expired and finalize is running
+        async with dial() as ws:
+            await ws.send(start_msg(resumed=True, last_seq=0))
+            await send(ws, 1)
+            await ws.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: done(storage) and stats(storage)["complete"] is True)
+        assert frames_in_wav(storage) == 2
+
+    run(storage, scenario, resume_grace=0.05)
+
+
+def test_recover_publishes_what_a_crash_left(storage: FakeStorage) -> None:
+    CallSession(storage, PREFIX).write(parse_frame(frame(0)))
+
+    async def main() -> None:
+        await TapServer(storage, call_prefix, TOKEN).recover(storage.root)
+
+    asyncio.run(main())
+    assert frames_in_wav(storage) == 1 and stats(storage)["complete"] is False
