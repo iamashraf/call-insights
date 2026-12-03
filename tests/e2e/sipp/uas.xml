@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- Stands in for FreeSWITCH: answers every INVITE, then waits for BYE. -->
+<!-- Answers an INVITE, then waits for BYE. Contact comes from -key contact. Used as the
+     fake FreeSWITCH, and as -oocsf for the registered softphone (reg_hold.xml). -->
 <scenario name="fake freeswitch">
   <recv request="INVITE" crlf="true"/>
   <send><![CDATA[
@@ -10,7 +11,7 @@ SIP/2.0 200 OK
 [last_Call-ID:]
 [last_CSeq:]
 [last_Record-Route:]
-Contact: <sip:[local_ip]:[local_port];transport=tls>
+Contact: <[contact]>
 Content-Type: application/sdp
 Content-Length: [len]
 

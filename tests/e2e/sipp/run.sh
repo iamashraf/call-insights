@@ -58,12 +58,15 @@ basic)
   expect 1 "another dev-CA cert on 5062 gets nothing" sip 5062 api -sf $S/uac_trusted.xml -key user gen -s 5000
   expect 0 "no client cert on 5061: OPTIONS answered" options_nocert 5061
   expect 1 "no client cert on 5062: nothing answered" options_nocert 5062
-  # A registered softphone receives the call on its own registration connection.
-  LPORT=15001 sip 5061 api -sf $S/uas_reg.xml -key user 2000 -au 2000 -ap "$(pw 2000)" -timeout 20s >/tmp/uas.out 2>&1 &
+  # A registered softphone gets the call over its own registration connection (it has no
+  # reachable address of its own); it answers through its -oocsf scenario.
+  LPORT=15001 sip 5061 api -sf $S/reg_hold.xml -oocsf $S/uas.xml -key user 2000 -au 2000 -ap "$(pw 2000)" \
+    -key contact "sip:2000@127.0.0.1:5060;transport=tls" -timeout 30s >/tmp/uas.out 2>&1 &
   uas=$!
-  sleep 2
-  expect 0 "INVITE 1001 -> 2000 is placed" sip 5061 api -sf $S/uac_auth.xml -key user 1001 -s 2000 -au 1001 -ap "$(pw 1001)"
-  if wait $uas; then pass "registered 2000 answered over its own connection"; else cp /tmp/uas.out /tmp/out; flunk "registered 2000 answered over its own connection"; fi
+  sleep 3
+  expect 0 "INVITE 1001 -> 2000 is answered by the registered softphone, then BYE" \
+    sip 5061 api -sf $S/uac_auth.xml -key user 1001 -s 2000 -au 1001 -ap "$(pw 1001)"
+  if wait $uas; then pass "2000 registered and stayed up"; else cp /tmp/uas.out /tmp/out; flunk "2000 registered and stayed up"; fi
   ;;
 brute)
   # Positive control first, so a broken harness cannot pass the ban check.

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- A softphone: REGISTER as [user], then answer one INVITE on the same TLS connection. -->
-<scenario name="registered softphone">
+<!-- A softphone: REGISTER as [user], then stay up 20 s; calls to it arrive out of this
+     call (other Call-ID) and are answered by the -oocsf scenario on the same connection. -->
+<scenario name="register and hold">
   <send retrans="500"><![CDATA[
 REGISTER sip:kamailio SIP/2.0
 Via: SIP/2.0/[transport] [local_ip]:[local_port];branch=[branch]
@@ -30,39 +31,5 @@ Content-Length: 0
 
 ]]></send>
   <recv response="200"/>
-  <recv request="INVITE" crlf="true"/>
-  <send><![CDATA[
-SIP/2.0 200 OK
-[last_Via:]
-[last_From:]
-[last_To:];tag=[pid]SIPpTag01[call_number]
-[last_Call-ID:]
-[last_CSeq:]
-[last_Record-Route:]
-Contact: <sip:[local_ip]:[local_port];transport=tls>
-Content-Type: application/sdp
-Content-Length: [len]
-
-v=0
-o=- 1 1 IN IP[local_ip_type] [local_ip]
-s=-
-c=IN IP[media_ip_type] [media_ip]
-t=0 0
-m=audio [media_port] RTP/SAVP 0
-a=rtpmap:0 PCMU/8000
-a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVzcyAoc2VxdWV
-
-]]></send>
-  <recv request="ACK" crlf="true"/>
-  <recv request="BYE"/>
-  <send><![CDATA[
-SIP/2.0 200 OK
-[last_Via:]
-[last_From:]
-[last_To:]
-[last_Call-ID:]
-[last_CSeq:]
-Content-Length: 0
-
-]]></send>
+  <pause milliseconds="20000"/>
 </scenario>
