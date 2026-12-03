@@ -83,7 +83,7 @@ test-infra:
 	PODMAN="$(PODMAN)" CADDY_IMG=$(CADDY_IMG) sh tests/e2e/test_host_proxy.sh
 	$(RUN) --network none $(SRC) --tmpfs /run/kamailio:mode=1777 -e HOST_LAN_IP=192.0.2.1 -e SECRETS_DIR=/tmp/s \
 	  --entrypoint sh localhost/call-insights-kamailio -c 'mkdir -p /tmp/s && printf pw > /tmp/s/sip_password_1001 && \
-	  sh kamailio/provision.sh && kamailio -c -f /etc/kamailio/kamailio.cfg 2>&1 | grep -q "Config file ok"' && echo "ok   kamailio.cfg parses"
+	  sh kamailio/provision.sh && kamailio -c -f /etc/kamailio/kamailio.cfg >/dev/null 2>&1' && echo "ok   kamailio.cfg parses"
 	HOST_LAN_IP=$${HOST_LAN_IP:-192.0.2.1} $(COMPOSE) config -q
 
 test-py:
