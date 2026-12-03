@@ -50,7 +50,8 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         cert = self.connection.getpeercert() or {}
         client = next((v for rdn in cert.get("subject", ()) for k, v in rdn if k == "commonName"), None)
-        print(json.dumps({"method": "POST", "path": self.path, "client": client, "bytes": len(raw)}), flush=True)
+        line = {"method": "POST", "path": self.path, "client": client, "bytes": len(raw)}
+        print(json.dumps(line), flush=True)
         if self.path == "/whisper/inference":
             self._reply({"segments": [{"start": 0.0, "end": 0.5, "text": "fake words"}]})
         elif self.path == "/ollama/api/chat":

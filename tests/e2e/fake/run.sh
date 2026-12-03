@@ -12,8 +12,11 @@ SVCS="kamailio freeswitch esl-filter esl-proxy esl-proxy-runner rec-controller t
 API_IMG=localhost/call-insights-api
 s=0
 fail() { echo "FAIL $1"; s=1; }
+# Containers that share freeswitch's network namespace go first, or podman refuses to remove it.
 cleanup() {
-  for c in $SVCS; do echo "call-insights_${c}_1"; done | xargs "$PODMAN" rm -f -t 2 >/dev/null
+  # LOGDIR (optional): keep each container's log for debugging.
+  [ -n "${LOGDIR:-}" ] && for c in $SVCS; do "$PODMAN" logs "call-insights_${c}_1" >"$LOGDIR/$c.log" 2>&1; done
+  for c in esl-proxy esl-proxy-runner esl-filter $SVCS; do "$PODMAN" rm -f -t 2 "call-insights_${c}_1" >/dev/null 2>&1; done
 }
 
 # The only guard against the Mac's Ollama/whisper: no service may name them.
@@ -31,21 +34,33 @@ sleep 25
 $PODMAN exec $FS sh -c 'fs_cli -H 127.0.0.1 -P 8021 -p "$(cat /run/freeswitch/esl_admin)" -x "module_exists mod_audio_tap"' \
   | grep -q true && echo "ok   mod_audio_tap is loaded" || fail "mod_audio_tap is loaded"
 
+# Record the module's audio_tap::stopped events through fs_cli inside the freeswitch container.
+ev=$(mktemp)
+$PODMAN exec $FS sh -c '{ printf "/event plain CUSTOM audio_tap::stopped\n"; sleep 50; printf "/exit\n"; } \
+  | fs_cli -H 127.0.0.1 -P 8021 -p "$(cat /run/freeswitch/esl_admin)" -n' >"$ev" 2>&1 &
+listener=$!
+sleep 3
 $FAKE --profile test run --rm sipp tapcall || fail "scenario call placed"
-sleep 5
 # Mid-call: the tapped (inbound) leg and its tap status.
 status=$($PODMAN exec $FS sh -c 'p=$(cat /run/freeswitch/esl_admin)
-  u=$(fs_cli -H 127.0.0.1 -P 8021 -p "$p" -x "show channels" | awk -F, "\$2==\"inbound\"{print \$1}" | head -n 1)
-  echo "$u"; fs_cli -H 127.0.0.1 -P 8021 -p "$p" -x "audio_tap $u status"')
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    u=$(fs_cli -H 127.0.0.1 -P 8021 -p "$p" -x "show channels" | awk -F, "\$2==\"inbound\"{print \$1}" | head -n 1)
+    [ -n "$u" ] && break; sleep 1
+  done
+  sleep 3; echo "$u"; fs_cli -H 127.0.0.1 -P 8021 -p "$p" -x "audio_tap $u status"')
 uuid=$(echo "$status" | head -n 1)
+[ -n "$uuid" ] || { echo "FAIL no tapped call found"; exit 1; }
 echo "mid-call status of $uuid: $(echo "$status" | tail -n +2)"
-echo "$status" | grep -q '"state":"streaming"' && echo "$status" | grep -q '"frames_dropped":0' \
-  && echo "ok   tap streaming mid-call with 0 frames dropped" || fail "tap streaming mid-call with 0 frames dropped"
-sleep 15   # the call is 10 s of audio
-
-$PODMAN logs $FS 2>&1 | grep "audio_tap default stopped" | tail -n 1
-$PODMAN logs $FS 2>&1 | grep -q "audio_tap default stopped: hangup" \
-  && echo "ok   module stopped the tap on hangup" || fail "module stopped the tap on hangup"
+echo "$status" | grep -q '"state":"connected"' && echo "$status" | grep -q '"frames_dropped":0' \
+  && ! echo "$status" | grep -q '"frames_sent":0,' \
+  && echo "ok   tap connected mid-call, sending, 0 frames dropped" || fail "tap connected mid-call, sending, 0 frames dropped"
+sleep 25   # the call plays 20 s of audio
+wait $listener
+stopped=$(grep -o '{"reason"[^}]*}' "$ev")
+echo "audio_tap::stopped: $stopped"
+echo "$stopped" | grep -q '"reason":"hangup"' && echo "$stopped" | grep -q '"frames_dropped":0' \
+  && echo "ok   module fired audio_tap::stopped (hangup, 0 dropped)" || fail "module fired audio_tap::stopped (hangup, 0 dropped)"
+rm -f "$ev"
 $PODMAN logs call-insights_rec-controller_1 2>&1 | grep "$uuid" | grep -q 'audio_tap::stopped' \
   && echo "ok   rec-controller got audio_tap::stopped" || fail "rec-controller got audio_tap::stopped"
 $PODMAN logs call-insights_tap-receiver_1 2>&1 | grep "$uuid" | grep -q 'tap finalized complete=True' \

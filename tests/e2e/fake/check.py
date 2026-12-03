@@ -1,6 +1,6 @@
 """`make e2e-fake` helpers, run in the api image.
 
-  check.py tones DIR             write the scenario audio: caller 440 Hz, agent 1000 Hz, 10 s each
+  check.py tones DIR             write the scenario audio: caller 440 Hz, agent 1000 Hz, 20 s each
   check.py verify UUID DATA_DIR  check the tapped call's files and its status through the ui and api
 
 Distinct tones per side catch swapped, duplicated or silent channels.
@@ -17,7 +17,7 @@ import wave
 
 import httpx
 
-CALLER_HZ, AGENT_HZ, SECONDS = 440, 1000, 10
+CALLER_HZ, AGENT_HZ, SECONDS = 440, 1000, 20
 MIN_DBFS = -40.0  # a played tone is around -13 dBFS; silence or comfort noise is far below this
 ORIGIN = "https://localhost:8443"
 fails: list[str] = []
@@ -65,7 +65,8 @@ def channels(path: str) -> tuple[int, float, list[list[float]]]:
 def audio(path: str, label: str) -> float:
     rate, seconds, (left, right) = channels(path)
     print(f"{label}: {rate} Hz, {seconds:.2f} s")
-    for side, x, want, other in (("left/caller", left, CALLER_HZ, AGENT_HZ), ("right/agent", right, AGENT_HZ, CALLER_HZ)):
+    sides = (("left/caller", left, CALLER_HZ, AGENT_HZ), ("right/agent", right, AGENT_HZ, CALLER_HZ))
+    for side, x, want, other in sides:
         rms = math.sqrt(sum(v * v for v in x) / max(len(x), 1))
         dbfs = 20 * math.log10(rms) if rms else -120.0
         mid = x[len(x) // 4 : 3 * len(x) // 4]  # skip ringing and hangup edges
@@ -84,19 +85,23 @@ def verify(uuid: str, data: str) -> None:
     folder = folders[0]
     print("files:", sorted(os.listdir(folder)))
     tap_s = audio(f"{folder}/tap-stereo.wav", "tap")
-    audio(f"{folder}/baseline-stereo.wav", "baseline")
+    base_s = audio(f"{folder}/baseline-stereo.wav", "baseline")
+    check(abs(tap_s - base_s) < 0.2, f"tap length {tap_s:.2f} s matches the recording {base_s:.2f} s")
     stats = json.load(open(f"{folder}/tap-stats.json"))
     print("tap-stats:", stats)
     check(stats["complete"] is True and stats["frames_missing"] == 0 and stats["reconnects"] == 0,
           "tap-stats: complete, no missing frames, no reconnects")
     check(abs(stats["frames_received"] * 0.02 - tap_s) < 0.1, "frames received match the tap file length")
     meta = json.load(open(f"{folder}/metadata.json"))
-    print("metadata:", {k: meta.get(k) for k in ("source", "caller", "callee", "started_at", "duration_s", "tap")})
-    check(abs(meta["duration_s"] - tap_s) < 1.5, f"tap length {tap_s:.2f} s matches call duration {meta['duration_s']} s")
+    keys = ("source", "caller", "callee", "started_at", "duration_s", "tap")
+    print("metadata:", {k: meta.get(k) for k in keys})
+    call_s = meta["duration_s"]
+    check(abs(call_s - tap_s) < 1.5, f"tap length {tap_s:.2f} s matches call duration {call_s} s")
     check(folder.endswith(uuid) and meta["source"] == "scenario:tapcheck", "metadata names the scenario call")
 
     password = open("/run/secrets/ui_password").read().strip()
-    with httpx.Client(base_url="https://ui:8443", verify="/run/secrets/ca.crt", headers={"Origin": ORIGIN}) as ui:
+    ca = "/run/secrets/ca.crt"
+    with httpx.Client(base_url="https://ui:8443", verify=ca, headers={"Origin": ORIGIN}) as ui:
         check(ui.get("/").status_code == 200, "ui serves the app")
         check(ui.post("/api/auth/login", json={"password": password}).status_code == 200, "ui/api login")
         status = None
