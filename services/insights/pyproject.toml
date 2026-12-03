@@ -2,7 +2,12 @@
 name = "insights"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = ["pydantic>=2.9", "httpx>=0.27"]
+
+[project.optional-dependencies]
+# Heavy model stacks, imported lazily. funasr: MIT; emotion2vec+ weights: FunASR model licence.
+tone = ["funasr>=1.2", "modelscope>=1.20", "torch>=2.4", "torchaudio>=2.4", "numpy>=1.26"]
+vad = ["silero-vad>=5.1", "torch>=2.4", "numpy>=1.26"]  # silero-vad: MIT
 
 
 [build-system]
