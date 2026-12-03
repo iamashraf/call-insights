@@ -21,6 +21,8 @@
         <param name="tls" value="true"/>
         <param name="tls-only" value="true"/>
         <param name="tls-sip-port" value="5081"/>
+        <!-- Pace media by a timer, not by the peer's packets (see generator). -->
+        <param name="rtp-timer-name" value="soft"/>
         <param name="tls-cert-dir" value="/run/freeswitch/tls"/>
         <param name="tls-version" value="tlsv1.2,tlsv1.3"/>
         <!-- Verify both ways against the dev CA; peers must be "kamailio". -->
@@ -49,6 +51,8 @@
         <param name="tls" value="true"/>
         <param name="tls-only" value="true"/>
         <param name="tls-sip-port" value="5082"/>
+        <!-- Pace media by a timer: without one the originated leg played files at 2x real time. -->
+        <param name="rtp-timer-name" value="soft"/>
         <param name="tls-cert-dir" value="/run/freeswitch/tls"/>
         <param name="tls-version" value="tlsv1.2,tlsv1.3"/>
         <param name="tls-verify-policy" value="all|subjects_all"/>
