@@ -5,24 +5,48 @@ dedicated thread, so a slow model never occupies asyncio's default executor.
 """
 
 import asyncio
+import hashlib
 import importlib
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, cast, get_args
 
 from insights.schemas import Tone
 
 MODEL_NAME = "emotion2vec_plus_base"
+# ModelScope commit and sha256 of every file FunASR reads; nothing else is downloaded.
+REVISION = "a4a780d91424116a2d46330c045336a6f62a66a1"
+FILES = {
+    "config.yaml": "50674ec187406b4f1208925594ceaf1f28f16a22333b5f2ac5b3d0cbffdd670e",
+    "configuration.json": "8b6a745213025c7d4565f9f074cfef1b5cd5ef76e38e2a8f7f8a3db271e735b2",
+    "model.pt": "60710b5aae1dbe69bdac8920028fb05882d4314fd09031922b4b61ee9e7aadbd",
+    "tokens.txt": "654625c18ef0f0583441a3b811c20904f2cf30febb716f32e14810b8e6bb715c",
+}
 _lock = threading.Lock()
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tone")
 
 
+def _model_dir() -> str:
+    """Download the pinned snapshot and check it. FunASR would only log a failed download."""
+    hub = importlib.import_module("modelscope.hub.snapshot_download")
+    path = Path(hub.snapshot_download(f"iic/{MODEL_NAME}", revision=REVISION, allow_patterns=list(FILES)))
+    for name, sha in FILES.items():
+        with (path / name).open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != sha:
+                raise RuntimeError(f"checksum mismatch for {name}")
+    return str(path)
+
+
 @lru_cache(maxsize=1)
 def _model() -> Any:
+    # model.pt is a pickle: keep torch's restricted unpickler even if a caller asks otherwise.
+    os.environ["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
     funasr = importlib.import_module("funasr")
-    # Model card huggingface.co/emotion2vec/emotion2vec_plus_base: AutoModel(model="iic/...")
-    return funasr.AutoModel(model=f"iic/{MODEL_NAME}", disable_update=True)
+    # A local directory skips FunASR's own download.
+    return funasr.AutoModel(model=_model_dir(), disable_update=True)
 
 
 def _load() -> None:

@@ -14,9 +14,8 @@ RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 app && useradd -u 10001 -g 10001 -M -d /nonexistent -s /usr/sbin/nologin app
 COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-# Voices for the scenarios (A2 report). Fetched from the Piper voices repo at build time.
-RUN python -m piper.download_voices --data-dir /voices \
-      en_US-joe-medium en_US-kristin-medium en_US-john-medium en_US-norman-medium
+# Voices for the scenarios (A2 report), pinned by revision and sha256 (fetch_voices.py).
+RUN python -m scenario_runner.fetch_voices /voices
 ENV PIPER_VOICES_DIR=/voices
 USER 10001:10001
 CMD ["python", "-m", "scenario_runner", "serve"]

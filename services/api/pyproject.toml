@@ -22,5 +22,5 @@ dev = ["cryptography>=45", "mypy>=1.18", "pip-audit>=2.9", "pytest>=8.4", "ruff>
 insights = { workspace = true }
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
