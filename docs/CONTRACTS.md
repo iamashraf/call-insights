@@ -1,0 +1,52 @@
+# Service contracts (binding)
+
+## Services, ports, identities
+| Service | Listens (internal) | TLS server | Client certs it accepts |
+| --- | --- | --- | --- |
+| kamailio | 5061 SIP/TLS (published) | yes | optional (softphones), freeswitch verified |
+| freeswitch | 5081 SIP/TLS; ESL 127.0.0.1:8021 | yes | kamailio |
+| esl-proxy (ghostunnel, freeswitch netns) | 8022 | yes | rec-controller, scenario-runner |
+| tap-receiver | 9300 wss `/tap` | yes | freeswitch + bearer |
+| insights-worker | 8100 | yes | rec-controller |
+| api internal | 8200 | yes | rec-controller, tap-receiver, insights-worker |
+| api public | 8000 HTTPS | yes | none (ui proxy verifies api cert) |
+| ui (Caddy) | 8443 published | yes | browser |
+| host proxy (Mac) | 9443 `/ollama/*`, `/whisper/*` (prefix stripped) | yes | tap-receiver, insights-worker |
+| scenario-runner HTTP | 8300 | yes | api |
+
+Cert identity = service name (CN and DNS SAN). esl-proxy presents the `freeswitch` cert. host proxy cert is `host-proxy` with SAN host.containers.internal. Certs are mounted at `/run/secrets/{ca.crt,tls.crt,tls.key}`; scripts `pki/dev-ca.sh` creates them as podman secrets.
+Each mTLS server enforces the allowed client names, not only the CA.
+
+## Secrets (files in /run/secrets) and env
+Secrets: `audio_tap_token`, `esl_password`, `ui_password`, `session_key`, `sip_password_<user>`.
+Env: `DATA_DIR=/data/calls`, `RECORDINGS_DIR=/recordings`, `SCENARIOS_DIR=/scenarios`, `HOST_GATEWAY`, `HOST_LAN_IP`, `OLLAMA_MODEL`, `OLLAMA_URL=https://host.containers.internal:9443/ollama`, `WHISPER_URL=.../whisper`, `API_INTERNAL_URL=https://api:8200`, `JOBS_URL=https://insights-worker:8100/jobs`, `TAP_URL=wss://tap-receiver:9300/tap`, `ESL_HOST=freeswitch`, `ESL_PORT=8022`, `RUNNER_URL=https://scenario-runner:8300`, `LIVE_MAX_CALLS=2`, `PII_REDACTION=on`.
+Python services run as UID/GID 10001; they share volume calls-data. freeswitch also uses GID 10001 and writes `/recordings` group-readable and group-writable.
+
+## Call folder `<DATA_DIR>/<yyyy>/<mm>/<dd>/<uuid>/` (UTC date of call start)
+`baseline-stereo.wav`, `tap-stereo.wav`, `tap-stats.json`, `metadata.json`, `insights.json`. Writes are atomic (temp file + rename). `uuid` must match a UUID regex before it touches a path.
+Package `insights` (owned by analysis) exports:
+- `insights.storage.Storage` protocol: `put(key:str,data:bytes)`, `get(key)->bytes`, `open_writer(key)->BinaryIO` (atomic on close), `list(prefix)->list[str]`, `path(key)->Path`; `LocalStorage(root: Path)` rejects traversal. `call_prefix(uuid, started_at: datetime)->str`.
+- `insights.schemas`: pydantic `Metadata`, `TapStats`, `Insights`, `Turn`, `Event`, `Scenario`.
+- `insights.redact.redact(text)->str`; `insights.logging.setup(service)` (JSON lines); `insights.tls.server_context(...)`, `client_context(...)`.
+- `insights.clients`: async `transcribe(wav_bytes)`, `chat_json(messages, schema)`; `insights.tone.classify(pcm16k)->(label, conf)`; `insights.vad.Segmenter(feed(pcm16k)->list[(start_s, pcm)])`.
+
+## JSON
+metadata.json: `{call_uuid, sip_call_id, source:"softphone"|"scenario:<id>", caller, callee, started_at, ended_at, duration_s, tap:{status:"ok"|"partial"|"missing", frames_dropped, reconnects}, files:{baseline:{name,sha256}, tap:{name,sha256}|null}}`
+tap-stats.json: `{frames_received, frames_missing, reconnects, gaps:[{at_ms,len_ms}], complete}`
+insights.json: exactly the object in spec B.6.5.
+POST jobs: `{"call_uuid":...}` -> 202.
+
+## api internal (mTLS)
+POST `/internal/events` body `{type, call_uuid, at, data}`; types and data:
+`call_started{source,caller,callee,started_at}`, `utterance{turn_id,speaker:"caller"|"agent",t,end,text}`, `turn_scored{turn_id,sentiment,label,tone,tone_conf}`, `summary_updated{summary}`, `call_ended{ended_at,duration_s}`, `insights_ready{}`, `insights_failed{reason}`.
+PUT `/internal/calls/{uuid}` `{outcome, overall_sentiment, dominant_tone, summary_short, storage_prefix}`. api reads insights.json from storage.
+
+## api public
+As spec B.6.7. `WS /api/live` sends the Event object above. `status`: `in_progress|processing|ready|failed`. List item: `{uuid,source,caller,callee,started_at,duration,status,outcome,overall_sentiment,dominant_tone,summary_short}`. Detail: `{call: <item>, insights: Insights|null, live_turns: [...], summary: str|null}`. CSRF: `GET /api/auth/session` returns `{csrf_token}`; send header `X-CSRF-Token`.
+
+## scenario-runner
+HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m scenario_runner render|run <id>`. YAML in `scenarios/` per spec B.6.8 plus `description`.
+
+## FreeSWITCH channel contract
+Inbound legs set channel variables `call_source` (`softphone` or `scenario:<id>`) and `record_path`. Only those legs are tapped. Recording: `/recordings/<uuid>.wav`.
+Module: https://github.com/iamashraf/mod_audio_tap at build arg `MOD_AUDIO_TAP_REF`, passed as a local build context named `audiotap` (repo is private; no git credentials in images). Base image `localhost/freeswitch-base:1.11.4` built by `make base` in that repo (FreeSWITCH prefix and libwebsockets installed, with headers and pkg-config).

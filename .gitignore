@@ -1,0 +1,13 @@
+.worktrees/
+.env
+*.pem
+*.key
+*.crt
+*.wav
+*.db
+__pycache__/
+.venv/
+node_modules/
+dist/
+build/
+secrets/
