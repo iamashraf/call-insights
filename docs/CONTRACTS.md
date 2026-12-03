@@ -54,6 +54,7 @@ Other files on the shared volume. `Storage.list` hides names that start with a d
 | `<DATA_DIR>/api.sqlite3` | api | default database |
 
 Without a baseline recording there is no `metadata.json` and no job.
+
 Package `insights` (owned by analysis) exports:
 - `insights.storage.Storage` protocol: `put(key:str,data:bytes)`, `get(key)->bytes`, `open_writer(key)->BinaryIO` (atomic on close), `list(prefix)->list[str]`, `path(key)->Path`; `LocalStorage(root: Path)` rejects traversal. `call_prefix(uuid, started_at: datetime)->str`.
 - `insights.schemas`: pydantic `Metadata`, `TapStats`, `Insights`, `Turn`, `Event`, `Scenario`.
@@ -77,7 +78,7 @@ POST `/internal/events` body `{type, call_uuid, at, data}`; types and data:
 | tap-receiver | `utterance`, `turn_scored`, `summary_updated` |
 | insights-worker | `insights_ready`, `insights_failed`, `PUT /internal/calls/{uuid}` |
 
-Anything else gets 403. `turn_id` is an integer made from the turn's start time and channel. It is unique in a call and rises with time, but is not consecutive. The api stores and returns it as a string. Live `t` and `end` count from tap start; `insights.json` counts from the start of the recording.
+Anything else gets 403. `turn_id` is an integer made from the turn's start time and channel. It is unique in a call and rises with time, but is not consecutive. `WS /api/live` passes the number through; the api stores it, and returns it in `live_turns`, as a string. Live `t` and `end` count from tap start; `insights.json` counts from the start of the recording.
 
 PUT `/internal/calls/{uuid}` `{outcome, overall_sentiment, dominant_tone, summary_short, storage_prefix}`. api reads insights.json from storage.
 
