@@ -20,7 +20,7 @@ PIP_AUDIT_VERSION = 2.10.1
 
 RUN   = $(PODMAN) run --rm --cap-drop ALL --security-opt no-new-privileges
 SRC   = -v "$(CURDIR):/src:ro,Z" -w /src
-IMAGES = kamailio freeswitch rec-controller tap-receiver insights-worker api scenario-runner ui
+IMAGES = kamailio freeswitch esl-filter rec-controller tap-receiver insights-worker api scenario-runner ui
 CONTAINERFILES = $(shell git ls-files '*Containerfile')
 # Base images are digest-pinned; distro packages follow the distro's security updates.
 HADOLINT_IGNORE = --ignore DL3008 --ignore DL3018
@@ -169,13 +169,14 @@ lint-containers:
 	@for f in $(CONTAINERFILES); do echo "hadolint $$f"; \
 	  $(RUN) -i --network none $(HADOLINT_IMG) hadolint $(HADOLINT_IGNORE) - < $$f || exit 1; done
 
+# One tar name per image: the VM's view of the Mac folder goes stale on a reused name.
 trivy:
 	@d=$$(mktemp -d); trap 'rm -rf "$$d"' EXIT; for i in $(IMAGES); do img=localhost/call-insights-$$i; \
 	  $(PODMAN) image exists $$img || { echo "trivy: $$img not built (make build)"; exit 1; }; \
-	  $(PODMAN) save -q -o "$$d/img.tar" $$img && \
+	  $(PODMAN) save -q -o "$$d/$$i.tar" $$img && \
 	  $(RUN) -v trivy-cache:/root/.cache -v "$$d:/in:ro" $(TRIVY_IMG) image --quiet \
-	    --input /in/img.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 || exit 1; \
-	  rm -f "$$d/img.tar"; done
+	    --input /in/$$i.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 || exit 1; \
+	  rm -f "$$d/$$i.tar"; done
 
 # Live TLS checks against the running stack (make up first). TLS 1.1 is offered with the
 # client's security level at 0, so a refusal must come from the server (protocol_version alert).
