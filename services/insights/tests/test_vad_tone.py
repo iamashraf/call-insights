@@ -110,6 +110,31 @@ def test_model_loads_only_pinned_files(
         assert loaded == []
 
 
+def test_download_holds_a_cache_wide_lock(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # tap-receiver and insights-worker share the cache volume and both download at start.
+    import fcntl
+
+    (tmp_path / "model.pt").write_bytes(b"weights")
+    monkeypatch.setenv("MODELSCOPE_CACHE", str(tmp_path / "cache"))
+    held: list[bool] = []
+
+    def snapshot_download(model: str, revision: str, allow_patterns: list[str]) -> str:
+        with (tmp_path / "cache" / ".emotion2vec_plus_base.lock").open("a") as other:
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+        return str(tmp_path)
+
+    hub = types.ModuleType("hub")
+    hub.snapshot_download = snapshot_download  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "modelscope.hub.snapshot_download", hub)
+    monkeypatch.setattr(tone, "FILES", {"model.pt": hashlib.sha256(b"weights").hexdigest()})
+    assert tone._model_dir() == str(tmp_path)
+    assert held == [True]
+
+
 def test_classify_async_uses_its_own_single_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     threads: list[str] = []
 

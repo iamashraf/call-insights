@@ -5,6 +5,7 @@ dedicated thread, so a slow model never occupies asyncio's default executor.
 """
 
 import asyncio
+import fcntl
 import hashlib
 import importlib
 import os
@@ -32,7 +33,12 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tone")
 def _model_dir() -> str:
     """Download the pinned snapshot and check it. FunASR would only log a failed download."""
     hub = importlib.import_module("modelscope.hub.snapshot_download")
-    path = Path(hub.snapshot_download(f"iic/{MODEL_NAME}", revision=REVISION, allow_patterns=list(FILES)))
+    # Services sharing the cache volume download one at a time (flock works across containers).
+    cache = Path(os.environ.get("MODELSCOPE_CACHE", Path.home() / ".cache" / "modelscope"))
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache / f".{MODEL_NAME}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = Path(hub.snapshot_download(f"iic/{MODEL_NAME}", revision=REVISION, allow_patterns=list(FILES)))
     for name, sha in FILES.items():
         with (path / name).open("rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != sha:
