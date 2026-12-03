@@ -80,7 +80,8 @@ test-infra:
 	sh tests/e2e/test_host_check.sh
 	$(RUN) --network none $(SRC) docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
 	  sh tests/e2e/test_freeswitch_entrypoint.sh
-	PODMAN="$(PODMAN)" CADDY_IMG=$(CADDY_IMG) sh tests/e2e/test_host_proxy.sh
+	PODMAN="$(PODMAN)" PROXY=caddy PROXY_IMG=$(CADDY_IMG) UV_IMG=$(UV_IMG) sh tests/e2e/test_host_proxy.sh
+	PODMAN="$(PODMAN)" PROXY=caddy PROXY_IMG=$(CADDY_IMG) UV_IMG=$(UV_IMG) sh tests/e2e/test_ui_proxy.sh
 	$(RUN) --network none $(SRC) --tmpfs /run/kamailio:mode=1777 -e HOST_LAN_IP=192.0.2.1 -e SECRETS_DIR=/tmp/s \
 	  --entrypoint sh localhost/call-insights-kamailio -c 'mkdir -p /tmp/s && printf pw > /tmp/s/sip_password_1001 && \
 	  sh kamailio/provision.sh && kamailio -c -f /etc/kamailio/kamailio.cfg >/dev/null 2>&1' && echo "ok   kamailio.cfg parses"
