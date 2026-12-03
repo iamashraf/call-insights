@@ -22,7 +22,7 @@ stub good 'echo "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"
 case "$*" in *11434*) echo "ollama 1 u 3u IPv4 0x1 0t0 TCP 127.0.0.1:11434 (LISTEN)"; echo "ollama 1 u 4u IPv6 0x2 0t0 TCP [::1]:11434 (LISTEN)";; *8178*) echo "whisper 2 u 3u IPv4 0x3 0t0 TCP 127.0.0.1:8178 (LISTEN)";; esac' lsof
 stub good 'echo "{\"models\":[{\"name\":\"qwen2.5:7b\"}]}"' curl
 stub good 'echo "whisper-server -m /m/ggml-large-v3-turbo.bin --host 127.0.0.1 --port 8178"' ps
-stub good 'echo v2.10.0' caddy
+stub good 'echo nginx version: nginx/1.31.10' nginx
 stub good 'echo "Python 3.12.8"' python3.12
 stub good 'echo "uv 0.9.0"' uv
 stub good 'echo v24.11.0' node
@@ -38,7 +38,7 @@ case "$*" in *11434*) echo "ollama 1 u 3u IPv4 0x1 0t0 TCP 127.0.0.1:11434 (LIST
 stub bad 'echo "{\"models\":[]}"' curl
 stub bad 'true' ps
 stub bad 'echo v20.1.0' node
-for c in caddy python3.12 uv; do stub bad 'exit 127' "$c"; done
+for c in nginx python3.12 uv; do stub bad 'exit 127' "$c"; done
 
 out=$(PATH="$t/good:/usr/bin:/bin" OLLAMA_MODEL=qwen2.5:7b sh "$here/scripts/host-check.sh" 2>&1); rc=$?
 [ $rc = 0 ] && ok "all present: exit 0" || { bad "all present: exit 0 (got $rc)"; echo "$out"; }
@@ -46,7 +46,7 @@ echo "$out" | grep -q '^MISS' && bad "all present: no MISS lines" || ok "all pre
 
 out=$(PATH="$t/bad:/usr/bin:/bin" OLLAMA_MODEL=qwen2.5:7b sh "$here/scripts/host-check.sh" 2>&1); rc=$?
 [ $rc = 1 ] && ok "missing: exit 1" || bad "missing: exit 1 (got $rc)"
-for what in caddy uv python node filevault "ollama bound" "ollama model" whisper "machine size"; do
+for what in nginx uv python node filevault "ollama bound" "ollama model" whisper "machine size"; do
   echo "$out" | grep -i '^MISS' | grep -qi "$what" && ok "missing: reports $what" || { bad "missing: reports $what"; }
 done
 echo "$out" | grep -q '^note .*11434.*8178' && ok "states that edge containers can reach Ollama/whisper directly" || bad "states that edge containers can reach Ollama/whisper directly"

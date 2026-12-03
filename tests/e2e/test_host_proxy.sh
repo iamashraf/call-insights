@@ -5,7 +5,6 @@
 set -u
 cd "$(dirname "$0")/../.."
 PODMAN=${PODMAN:-podman}
-PROXY=${PROXY:-nginx}
 PROXY_IMG=${PROXY_IMG:?}
 UV_IMG=${UV_IMG:?}
 fail=0
@@ -23,13 +22,9 @@ cp "$t/host-proxy.key" "$t/secrets/host-proxy/tls.key"
 cp "$t/ca.crt" "$t/secrets/host-proxy/ca.crt"
 chmod -R a+rX "$t"
 
-case $PROXY in
-  nginx) $PODMAN run -d --name $name --network none --user 10005:10005 --read-only --tmpfs /tmp \
-    --cap-drop ALL --security-opt no-new-privileges -v "$PWD/host-proxy:/w/host-proxy:ro" -v "$t/secrets:/w/secrets:ro" \
-    --entrypoint nginx "$PROXY_IMG" -p /tmp/ -c /w/host-proxy/nginx.conf -e stderr -g 'daemon off;' >/dev/null;;
-  caddy) $PODMAN run -d --name $name --network none --user 0:0 -v "$PWD/host-proxy:/hp:ro" -v "$t/secrets:/w/secrets:ro" -w /w \
-    "$PROXY_IMG" caddy run --config /hp/Caddyfile --adapter caddyfile >/dev/null;;
-esac
+$PODMAN run -d --name $name --network none --user 10005:10005 --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges -v "$PWD/host-proxy:/w/host-proxy:ro" -v "$t/secrets:/w/secrets:ro" \
+  --entrypoint nginx "$PROXY_IMG" -p /tmp/ -c /w/host-proxy/nginx.conf -e stderr -g 'daemon off;' >/dev/null
 sleep 2
 
 $PODMAN run --rm --network container:$name --user 0:0 -v "$t:/c:ro" -v "$PWD/tests/e2e/proxy_check.py:/proxy_check.py:ro" \

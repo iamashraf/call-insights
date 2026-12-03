@@ -19,7 +19,7 @@ import time
 import warnings
 
 MARKER = "proxy-log-marker-7f3a"  # the shell test greps the proxy's logs for it
-# Error log lines name the request line and client address (as Caddy's did); the marker goes
+# Error log lines name the request line and client address by design; the marker goes
 # where secrets and client data travel: cookies, other headers and bodies.
 SECRET = {"Cookie": f"s={MARKER}", "X-Note": MARKER}
 SLOW = 65  # past nginx's 60s default proxy_read_timeout

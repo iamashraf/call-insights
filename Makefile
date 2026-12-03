@@ -14,7 +14,7 @@ NODE_IMG     = docker.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf27603
 GITLEAKS_IMG = docker.io/zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
 TRIVY_IMG    = docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 HADOLINT_IMG = docker.io/hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
-CADDY_IMG    = docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+NGINX_IMG    = docker.io/library/nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
 RUFF_VERSION = 0.17.6
 PIP_AUDIT_VERSION = 2.10.1
 
@@ -62,9 +62,10 @@ scenario:
 host-check:
 	sh scripts/host-check.sh
 
-# TLS + mTLS proxy in front of Ollama and whisper-server. Runs natively (Caddy from host-check).
+# TLS + mTLS proxy in front of Ollama and whisper-server. Runs natively (nginx from host-check);
+# pid and temp files go to a new private folder under $TMPDIR.
 host-proxy:
-	caddy run --config host-proxy/Caddyfile --adapter caddyfile
+	d=$$(mktemp -d "$${TMPDIR:-/tmp}/host-proxy.XXXXXX") && nginx -p "$$d/" -c "$(CURDIR)/host-proxy/nginx.conf" -e stderr -g 'daemon off;'
 
 hooks:
 	git config core.hooksPath .githooks
@@ -80,8 +81,8 @@ test-infra:
 	sh tests/e2e/test_host_check.sh
 	$(RUN) --network none $(SRC) docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
 	  sh tests/e2e/test_freeswitch_entrypoint.sh
-	PODMAN="$(PODMAN)" PROXY=caddy PROXY_IMG=$(CADDY_IMG) UV_IMG=$(UV_IMG) sh tests/e2e/test_host_proxy.sh
-	PODMAN="$(PODMAN)" PROXY=caddy PROXY_IMG=$(CADDY_IMG) UV_IMG=$(UV_IMG) sh tests/e2e/test_ui_proxy.sh
+	PODMAN="$(PODMAN)" PROXY_IMG=$(NGINX_IMG) UV_IMG=$(UV_IMG) sh tests/e2e/test_host_proxy.sh
+	PODMAN="$(PODMAN)" PROXY_IMG=$(NGINX_IMG) UV_IMG=$(UV_IMG) sh tests/e2e/test_ui_proxy.sh
 	$(RUN) --network none $(SRC) --tmpfs /run/kamailio:mode=1777 -e HOST_LAN_IP=192.0.2.1 -e SECRETS_DIR=/tmp/s \
 	  --entrypoint sh localhost/call-insights-kamailio -c 'mkdir -p /tmp/s && printf pw > /tmp/s/sip_password_1001 && \
 	  sh kamailio/provision.sh && kamailio -c -f /etc/kamailio/kamailio.cfg >/dev/null 2>&1' && echo "ok   kamailio.cfg parses"

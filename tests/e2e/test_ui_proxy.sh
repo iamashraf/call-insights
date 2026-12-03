@@ -5,7 +5,6 @@
 set -u
 cd "$(dirname "$0")/../.."
 PODMAN=${PODMAN:-podman}
-PROXY=${PROXY:-nginx}
 PROXY_IMG=${PROXY_IMG:?}
 UV_IMG=${UV_IMG:?}
 fail=0
@@ -29,15 +28,10 @@ stub() { # cert name
     -v "$PWD/tests/e2e/proxy_check.py:/proxy_check.py:ro" "$UV_IMG" python3 -I /proxy_check.py stub-api "$1" >/dev/null
 }
 stub api
-case $PROXY in
-  nginx) $PODMAN run -d --name $ui --network $net --network-alias ui --user 10005:10005 --read-only --tmpfs /tmp \
-    --cap-drop ALL --security-opt no-new-privileges -v "$t/run:/run/secrets:ro" -v "$t/srv:/srv:ro" \
-    -v "$PWD/ui/nginx.conf:/etc/nginx/nginx.conf:ro" -v "$PWD/nginx/start.sh:/start.sh:ro" \
-    --entrypoint sh "$PROXY_IMG" /start.sh >/dev/null;;
-  caddy) $PODMAN run -d --name $ui --network $net --network-alias ui --user 0:0 -e XDG_DATA_HOME=/tmp/c -e XDG_CONFIG_HOME=/tmp/c \
-    -v "$t/run:/run/secrets:ro" -v "$t/srv:/srv:ro" -v "$PWD/ui/Caddyfile:/etc/caddy/Caddyfile:ro" \
-    "$PROXY_IMG" caddy run --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null;;
-esac
+$PODMAN run -d --name $ui --network $net --network-alias ui --user 10005:10005 --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges -v "$t/run:/run/secrets:ro" -v "$t/srv:/srv:ro" \
+  -v "$PWD/ui/nginx.conf:/etc/nginx/nginx.conf:ro" -v "$PWD/nginx/start.sh:/start.sh:ro" \
+  --entrypoint sh "$PROXY_IMG" /start.sh >/dev/null
 sleep 2
 
 check() {

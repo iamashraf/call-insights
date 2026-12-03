@@ -43,7 +43,7 @@ else
   miss "whisper-server on 127.0.0.1:8178 with a large-v3(-turbo) model (whisper.cpp built with Metal)"
 fi
 
-if run caddy version >/dev/null; then ok "caddy (host TLS proxy)"; else miss "caddy (brew install caddy)"; fi
+if run nginx -v >/dev/null; then ok "nginx (host TLS proxy)"; else miss "nginx (brew install nginx)"; fi
 
 case "$(run fdesetup status)" in
   *"is On"*) ok "FileVault on";;

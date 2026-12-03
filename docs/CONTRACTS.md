@@ -12,7 +12,7 @@
 | insights-worker | 8100 | yes | rec-controller |
 | api internal | 8200 | yes | rec-controller, tap-receiver, insights-worker |
 | api public | 8000 HTTPS | yes | none (ui proxy verifies api cert) |
-| ui (Caddy) | 8443 published | yes | browser |
+| ui (nginx) | 8443 published | yes | browser |
 | host proxy (Mac) | 9443 `/ollama/*`, `/whisper/*` (prefix stripped) | yes | tap-receiver, insights-worker |
 | scenario-runner HTTP | 8300 | yes | api |
 

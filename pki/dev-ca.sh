@@ -1,7 +1,7 @@
 #!/bin/sh
 # Dev PKI: a local CA plus one cert per service, stored as podman secrets
 # (call_insights_ca_crt, call_insights_tls_{crt,key}_<service>). Keys never enter the repo.
-# The CA key and the host-proxy files (Caddy runs on the Mac) stay in the
+# The CA key and the host-proxy files (nginx runs on the Mac) stay in the
 # gitignored secrets/ folder with mode 600.
 # usage: pki/dev-ca.sh            issue certs that are missing
 #        pki/dev-ca.sh --rotate   reissue every service cert (the CA stays)
