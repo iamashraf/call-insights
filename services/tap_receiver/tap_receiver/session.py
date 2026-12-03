@@ -103,8 +103,8 @@ class CallSession:
         if self._pause:
             self._pause = (self._pause[0], max(ts_ms, self._pause[0]))
 
-    def _paused_frames(self, ts_ms: int) -> int | None:
-        """Frames' worth of pause that lies before this frame; None if no pause does."""
+    def _paused_ms(self, ts_ms: int) -> int | None:
+        """Length of the pause that lies before this frame; None if no pause does."""
         if not self._pause:
             return None
         start, end = self._pause
@@ -112,7 +112,7 @@ class CallSession:
         if ts_ms < (start + PAUSE_FILL_MS if end is None else max(end - FRAME_MS, start)):
             return None
         self._pause = None
-        return ((ts_ms if end is None else end) - start + FRAME_MS - 1) // FRAME_MS
+        return (ts_ms if end is None else end) - start
 
     def write(self, frame: Frame) -> None:
         if self.closed or frame.seq < self.next_seq:
@@ -120,9 +120,11 @@ class CallSession:
         hole = frame.seq - self.next_seq
         pos_ms = self.pos // SAMPLES_PER_MS
         behind = frame.ts_ms - pos_ms
-        paused = self._paused_frames(frame.ts_ms)
-        # paused time is silence, not loss, whether or not seq advanced over it
-        lost = hole if paused is None else max(hole - paused, 0)
+        paused = self._paused_ms(frame.ts_ms)
+        # Paused time is silence, not loss. seq may or may not advance over it, so loss comes from
+        # the time the pause does not explain, never more than the seq hole.
+        unexplained = 0 if paused is None else (behind - paused + FRAME_MS // 2) // FRAME_MS
+        lost = hole if paused is None else min(hole, max(unexplained, 0))
         jitter = 0 if paused is not None else PAUSE_FILL_MS
         fill_ms = max(lost * FRAME_MS, behind // FRAME_MS * FRAME_MS if behind >= jitter else 0)
         limit = MAX_CALL_MS if self._first_may_jump else MAX_GAP_MS

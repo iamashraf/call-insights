@@ -159,3 +159,14 @@ def test_frames_in_flight_before_a_pause_and_a_missed_resume(storage: FakeStorag
     s.finalize(complete=True)
     assert stats(storage)["frames_missing"] == 1
     assert read_wav(storage)[0] == 600 * 16
+
+
+def test_loss_next_to_a_pause_when_seq_does_not_advance_over_it(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    feed(s, 0, ts=0)
+    s.pause(60)
+    s.resume(1060)
+    feed(s, 3, ts=1060)  # frames 1 and 2 lost before the pause; paused audio got no seq
+    s.finalize(complete=True)
+    assert stats(storage)["frames_missing"] == 2
+    assert read_wav(storage)[0] == 1080 * 16
