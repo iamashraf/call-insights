@@ -64,7 +64,7 @@ host-check:
 
 # TLS + mTLS proxy in front of Ollama and whisper-server. Runs natively (Caddy from host-check).
 host-proxy:
-	cd host-proxy && caddy run --config Caddyfile --adapter caddyfile
+	caddy run --config host-proxy/Caddyfile --adapter caddyfile
 
 hooks:
 	git config core.hooksPath .githooks
@@ -96,7 +96,7 @@ test-ui:
 
 e2e: e2e-kamailio
 
-.PHONY: e2e-clean
+.PHONY: e2e-clean e2e-freeswitch
 
 # Kamailio routing, auth and limits, with SIPp and a SIPp stand-in for FreeSWITCH.
 e2e-kamailio:
@@ -109,6 +109,19 @@ e2e-kamailio:
 	$(KTEST) run --rm sipp brute; s2=$$?; \
 	$(KTEST) run --rm sipp flood; s3=$$?; \
 	$(MAKE) e2e-clean; [ $$s1 = 0 ] && [ $$s2 = 0 ] && [ $$s3 = 0 ]
+
+# The real FreeSWITCH (needs localhost/freeswitch-base) behind Kamailio, with esl-proxy.
+e2e-freeswitch: prompts
+	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
+	$(PODMAN) build -q -t localhost/call-insights-sipp tests/e2e/sipp >/dev/null
+	$(COMPOSE) build freeswitch
+	$(COMPOSE) up -d kamailio freeswitch esl-proxy
+	sleep 20
+	$(COMPOSE) --profile test run --rm sipp freeswitch; s=$$?; \
+	$(RUN) --user 10001:10001 -v call-insights_recordings:/recordings --entrypoint sh localhost/call-insights-sipp -c \
+	  'f=$$(ls /recordings/*.wav | head -n 1) && cat "$$f" >/dev/null && mv "$$f" "$$f.moved" && echo "ok   UID 10001 reads and moves $$f"' \
+	  || { echo "FAIL UID 10001 reads and moves a recording"; s=1; }; \
+	$(PODMAN) rm -f -t 2 call-insights_esl-proxy_1 call-insights_freeswitch_1 call-insights_kamailio_1 >/dev/null; exit $$s
 
 # podman-compose down can hang on this machine; remove the two containers directly.
 e2e-clean:

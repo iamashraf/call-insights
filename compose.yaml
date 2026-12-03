@@ -202,6 +202,11 @@ services:
       - {source: call_insights_tls_key_api, target: api.key, uid: "10004", gid: "10004", mode: "0400"}
       - {source: call_insights_sip_password_1001, target: sip_password_1001, uid: "10004", gid: "10004", mode: "0400"}
       - {source: call_insights_sip_password_2000, target: sip_password_2000, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_tls_crt_kamailio, target: kamailio.crt, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_tls_key_kamailio, target: kamailio.key, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_tls_crt_rec-controller, target: rec-controller.crt, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_tls_key_rec-controller, target: rec-controller.key, uid: "10004", gid: "10004", mode: "0400"}
+      - {source: call_insights_esl_password, target: esl_password, uid: "10004", gid: "10004", mode: "0400"}
 
 volumes:
   recordings:

@@ -40,6 +40,6 @@ mv -f "$tmp" "$RUN_DIR/kamailio.sqlite"
 cat > "$RUN_DIR/listen.cfg" <<EOF
 listen=tls:0.0.0.0:5061 advertise $HOST_LAN_IP:5061 name "public"
 listen=tls:0.0.0.0:5062 advertise kamailio:5062 name "internal"
-alias=$HOST_LAN_IP
+alias=$HOST_LAN_IP:5061
 EOF
 echo "provision: $n SIP users"

@@ -25,7 +25,7 @@ check "two users" "[ \"\$(q 'select count(*) from subscriber')\" = 2 ]"
 check "no plaintext password stored" "! grep -a -q s3cret $db"
 check "version table filled" "[ \"\$(q \"select table_version from version where table_name='subscriber'\")\" -ge 1 ]"
 check "listen file advertises LAN IP" "grep -q 'advertise 192.0.2.10:5061' $RUN_DIR/listen.cfg"
-check "LAN IP is an alias" "grep -q '^alias=192.0.2.10' $RUN_DIR/listen.cfg"
+check "LAN IP is an alias on 5061 only (softphone Contacts use other ports)" "grep -qx 'alias=192.0.2.10:5061' $RUN_DIR/listen.cfg"
 check "internal socket advertises the cert name" "grep -q '5062 advertise kamailio:5062' $RUN_DIR/listen.cfg"
 check "rerun replaces cleanly" "sh $here/kamailio/provision.sh && [ \"\$(q 'select count(*) from subscriber')\" = 2 ]"
 

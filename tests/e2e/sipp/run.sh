@@ -1,6 +1,7 @@
 #!/bin/sh
 # Kamailio checks with SIPp. Needs kamailio and fake-freeswitch running.
-# usage: run.sh basic | brute | flood
+# usage: run.sh basic | brute | flood     (kamailio + fake-freeswitch)
+#        run.sh freeswitch                (kamailio + real freeswitch + esl-proxy)
 # brute and flood get the source IP blocked, so each runs in a fresh container.
 set -u
 S=/sipp
@@ -52,6 +53,10 @@ basic)
   expect 0 "REGISTER 1001 with a wrong password is rejected" sip 5061 api -sf $S/reg_bad.xml -key user 1001 -au 1001 -ap wrong
   expect 1 "REGISTER as 2000 with 1001's credentials is refused" sip 5061 api -sf $S/reg_ok.xml -key user 2000 -au 1001 -ap "$(pw 1001)"
   expect 0 "INVITE without credentials is challenged" sip 5061 api -sf $S/inv_challenge.xml -key user 1001 -s 1000
+  # Auth runs before the "is it for us" check, so only an authenticated call shows the alias works.
+  sed 's/sip:\[service\]@kamailio SIP/sip:[service]@127.0.0.1:5061 SIP/' $S/uac_auth.xml > /tmp/uac_local.xml
+  expect 0 "authenticated INVITE to 1000@127.0.0.1:5061 is local and reaches FreeSWITCH" \
+    sip 5061 api -sf /tmp/uac_local.xml -key user 1001 -s 1000 -au 1001 -ap "$(pw 1001)"
   expect 0 "a dev-CA cert that is not freeswitch is still challenged" sip 5061 api -sf $S/inv_challenge.xml -key user 1001 -s 1000
   expect 0 "authenticated INVITE to 1000 reaches FreeSWITCH" sip 5061 api -sf $S/uac_auth.xml -key user 1001 -s 1000 -au 1001 -ap "$(pw 1001)"
   expect 0 "FreeSWITCH cert on 5062 is trusted without digest" sip 5062 freeswitch -sf $S/uac_trusted.xml -key user gen -s 5000
@@ -77,6 +82,25 @@ brute)
 flood)
   expect 0 "before: one OPTIONS is answered" sip 5061 api -sf $S/options.xml
   expect 1 "an OPTIONS flood gets dropped" sip 5061 api -sf $S/options.xml -r 300 -m 900 -timeout 20s
+  ;;
+freeswitch)
+  expect 0 "INVITE 1000 is answered by FreeSWITCH with SDES SRTP" \
+    sip 5061 api -sf $S/uac_auth.xml -key user 1001 -s 1000 -au 1001 -ap "$(pw 1001)"
+  expect 0 "an offer without SRTP is refused (488)" \
+    sip 5061 api -sf $S/uac_plain.xml -key user 1001 -s 1000 -au 1001 -ap "$(pw 1001)"
+  fs_options() {
+    printf 'OPTIONS sip:freeswitch:5081 SIP/2.0\r\nVia: SIP/2.0/TLS 127.0.0.1:5999;branch=z9hG4bK-fs1\r\nFrom: <sip:probe@kamailio>;tag=1\r\nTo: <sip:freeswitch>\r\nCall-ID: fsopt-1\r\nCSeq: 1 OPTIONS\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n' \
+      | timeout 8 openssl s_client -quiet -connect freeswitch:5081 -CAfile "$SEC/ca.crt" -cert "$SEC/$1.crt" -key "$SEC/$1.key" 2>/dev/null \
+      | head -n 1 | grep -q 'SIP/2.0'
+  }
+  expect 0 "FreeSWITCH 5081 answers a peer with the kamailio cert" fs_options kamailio
+  expect 1 "FreeSWITCH 5081 refuses another dev-CA cert" fs_options api
+  esl() {
+    (printf 'auth %s\n\n' "$(cat $SEC/esl_password)"; sleep 2) | timeout 8 openssl s_client -quiet -connect freeswitch:8022 \
+      -servername freeswitch -verify_return_error -CAfile "$SEC/ca.crt" -cert "$SEC/$1.crt" -key "$SEC/$1.key" 2>/dev/null | grep -q '+OK accepted'
+  }
+  expect 0 "ESL through esl-proxy with the rec-controller cert" esl rec-controller
+  expect 1 "ESL through esl-proxy refuses the api cert" esl api
   ;;
 esac
 exit $fail
