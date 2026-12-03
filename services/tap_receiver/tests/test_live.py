@@ -122,6 +122,7 @@ def test_utterances_are_redacted_posted_and_scored() -> None:
             "text": "my card [CARD] is broken",
         }
         assert (utterances[1]["speaker"], utterances[1]["t"]) == ("agent", 0.04)
+        assert utterances[1]["turn_id"] != 1
         assert (
             "turn_scored",
             {"turn_id": 1, "sentiment": -0.5, "label": "negative", "tone": "angry", "tone_conf": 0.9},
@@ -308,5 +309,22 @@ def test_a_dead_stage_frees_the_live_slot_at_once() -> None:
         assert analyzer.active == 0
         call.feed(0, CALLER)
         call.close()
+
+    asyncio.run(main())
+
+
+def test_turn_ids_come_from_call_position_so_a_late_resume_cannot_repeat_them() -> None:
+    async def main() -> None:
+        f = Fakes()
+        analyzer = f.analyzer()
+        for offset in (0, 60 * 16000):  # the second run is what a resume after finalize creates
+            call = start(analyzer)
+            say(call, offset, CALLER)
+            say(call, offset + 640, AGENT)
+            call.close()
+            await call.wait()
+        ids = [d["turn_id"] for k, d in f.posted if k == "utterance"]
+        assert len(set(ids)) == 4
+        assert min(ids[2:]) > max(ids[:2])
 
     asyncio.run(main())

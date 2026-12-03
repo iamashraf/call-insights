@@ -43,6 +43,7 @@ def test_esl_session_logs_in_and_sends_tap_command(monkeypatch: pytest.MonkeyPat
     """A fake FreeSWITCH: auth, subscribe, one answered call, then disconnect."""
     received: list[str] = []
     handled: list[dict[str, Any]] = []
+    swept: list[bool] = []
 
     async def freeswitch(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         writer.write(b"Content-Type: auth/request\n\n")
@@ -64,9 +65,13 @@ def test_esl_session_logs_in_and_sends_tap_command(monkeypatch: pytest.MonkeyPat
             handled.append(event)
             await link.send("bgapi audio_tap x start y {}")
 
+        async def connected() -> None:
+            swept.append(True)
+
         async with asyncio.timeout(5):
             with pytest.raises((EslError, OSError, asyncio.IncompleteReadError)):
-                await link.session(handle)
+                await link.session(handle, connected)
+        assert swept == [True]
         server.close()
 
     asyncio.run(main())

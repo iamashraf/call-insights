@@ -215,7 +215,6 @@ class LiveCall:
         await self._utterances.put(None)
 
     async def _analyze(self) -> None:
-        turn_id = 0
         while (item := await self._utterances.get()) is not None:
             speaker, start_s, pcm = item
             try:
@@ -225,7 +224,8 @@ class LiveCall:
                 if not text:
                     continue
                 text = self._deps.redact(text)[:MAX_TEXT]  # before it is posted or sent to the LLM
-                turn_id += 1
+                # from the call position, so it cannot repeat after a late resume or a restart
+                turn_id = round(start_s * 100) * len(SPEAKERS) + SPEAKERS.index(speaker) + 1
                 self._turns.append({"speaker": speaker, "text": text})
                 await self._post(
                     "utterance",

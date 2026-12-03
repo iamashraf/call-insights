@@ -1,17 +1,21 @@
 """Turns FreeSWITCH events into a call folder, api events and the post-call job.
 
-Nothing here writes to the call path: the only command sent is `audio_tap ... start`.
-The hangup event carries everything needed, so a restart mid-call still completes the call.
+Nothing here writes to the call path: the commands sent are `audio_tap ... start` and `uuid_exists`.
+The hangup event carries everything needed, so a restart mid-call still completes the call. A hangup
+that is never seen is recovered by sweep() from the recording and the record written at answer.
 """
 
 import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
+import stat
+import wave
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol
 
@@ -26,12 +30,14 @@ MAX_VALUE = 128  # in the command
 MAX_RECORDED = 256  # in metadata.json and events
 MAX_TRACKED = 1000  # entries whose hangup was missed are evicted oldest first
 JOB_ATTEMPTS = 5
+PENDING = "pending"  # DATA_DIR/pending/<uuid>.json: answered calls not yet completed
 
 
 class Storage(Protocol):
     def path(self, key: str) -> Path: ...
     def open_writer(self, key: str) -> BinaryIO: ...
     def put(self, key: str, data: bytes) -> None: ...
+    def list(self, prefix: str) -> list[str]: ...
 
 
 PostEvent = Callable[[str, str, dict[str, Any]], Awaitable[None]]
@@ -95,6 +101,18 @@ def parse_leg(event: dict[str, Any]) -> Leg | None:
     )
 
 
+def _open_recording(path: Path) -> BinaryIO | None:
+    """Regular files only, never through a link. O_NONBLOCK so that a FIFO cannot hang us."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        return None
+    return os.fdopen(fd, "rb")
+
+
 def _sha256(path: Path) -> str:
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -113,6 +131,7 @@ class Controller:
         tap_wait: float = 20.0,  # longer than the tap-receiver's resume grace
         baseline_wait: float = 5.0,
         retry_delay: float = 2.0,
+        query_timeout: float = 5.0,
     ) -> None:
         self.storage = storage
         self.call_prefix = call_prefix
@@ -124,6 +143,8 @@ class Controller:
         self.tap_wait = tap_wait
         self.baseline_wait = baseline_wait
         self.retry_delay = retry_delay
+        self.query_timeout = query_timeout
+        self._queries: dict[str, asyncio.Future[str]] = {}
         self._answered: dict[str, None] = {}
         self._stopped: dict[str, asyncio.Event] = {}
         self._locks: dict[str, asyncio.Lock] = {}
@@ -136,7 +157,11 @@ class Controller:
         if name == "CUSTOM":
             self._log_tap_event(event)
         elif name == "BACKGROUND_JOB":
-            if event.get("Job-Command") == "audio_tap" and str(event.get("_body", "")).startswith("-ERR"):
+            if event.get("Job-Command") == "uuid_exists":
+                query = self._queries.get(str(event.get("Job-Command-Arg", "")))
+                if query and not query.done():
+                    query.set_result(str(event.get("_body", "")).strip())
+            elif event.get("Job-Command") == "audio_tap" and str(event.get("_body", "")).startswith("-ERR"):
                 uuid = str(event.get("Job-Command-Arg", "")).split(" ")[0]
                 log.error(
                     "audio_tap start failed", extra={"call_uuid": uuid if _UUID.fullmatch(uuid) else None}
@@ -185,6 +210,7 @@ class Controller:
         if leg.uuid in self._answered:
             return
         self._remember(self._answered, leg.uuid, None)
+        self._spawn(leg.uuid, asyncio.to_thread(self._save_pending, leg))
         started = leg.started_at.isoformat()
         options = {  # only metadata: the module rejects unknown option fields
             "metadata": {
@@ -231,13 +257,14 @@ class Controller:
         # built from our own directory and the validated uuid, never from a path in the event
         source = self.recordings_dir / f"{leg.uuid}.wav"
         key = f"{self.call_prefix(leg.uuid, leg.started_at)}/baseline-stereo.wav"
-        if source.is_symlink() or not source.is_file():
+        opened = _open_recording(source)
+        if opened is None:
             target = self.storage.path(key)
             return _sha256(target) if target.is_file() else None
         digest = hashlib.sha256()
         # The source is removed only after a full copy, so an interrupted copy is redone from it.
         # leaving the writer's block on an error discards the partial copy
-        with source.open("rb") as recording, self.storage.open_writer(key) as writer:
+        with opened as recording, self.storage.open_writer(key) as writer:
             while chunk := recording.read(1024 * 1024):
                 digest.update(chunk)
                 writer.write(chunk)
@@ -261,13 +288,85 @@ class Controller:
             baseline = await self._baseline(leg)
             if baseline is None:
                 log.error("no baseline recording; no job", extra={"call_uuid": leg.uuid})
+                await asyncio.to_thread(self._forget, leg.uuid)
                 return
             await self._write_metadata(leg, end, baseline)
+            await asyncio.to_thread(self._forget, leg.uuid)
             await self._post_job(leg.uuid)
         finally:
             self._finishing.discard(leg.uuid)
             for store in (self._answered, self._stopped, self._locks):
                 store.pop(leg.uuid, None)
+
+    def _save_pending(self, leg: Leg) -> None:
+        record = asdict(leg) | {"started_at": leg.started_at.isoformat(), "ended_at": None}
+        self.storage.put(f"{PENDING}/{leg.uuid}.json", json.dumps(record).encode())
+
+    def _forget(self, uuid: str) -> None:
+        self.storage.path(f"{PENDING}/{uuid}.json").unlink(missing_ok=True)
+
+    async def sweep(self) -> None:
+        """Run on every ESL connect: completes calls whose hangup we never saw."""
+        for uuid in await asyncio.to_thread(self._unfinished):
+            if uuid in self._finishing or await self._channel_exists(uuid) is not False:
+                continue
+            leg = await asyncio.to_thread(self._orphan, uuid)
+            if leg and uuid not in self._finishing:  # its hangup may have arrived meanwhile
+                log.warning("completing a call whose hangup was missed", extra={"call_uuid": uuid})
+                self._finishing.add(uuid)
+                self._spawn(uuid, self._finish(leg))
+
+    def _unfinished(self) -> list[str]:
+        names = [p.stem for p in self.recordings_dir.glob("*.wav")]
+        names += [Path(key).stem for key in self.storage.list(f"{PENDING}/")]
+        return sorted({n for n in names if _UUID.fullmatch(n) and n == n.lower()})
+
+    async def _channel_exists(self, uuid: str) -> bool | None:
+        """mod_commands uuid_exists_function, answered in a BACKGROUND_JOB event. None: unknown."""
+        query = self._queries[uuid] = asyncio.get_running_loop().create_future()
+        try:
+            await self.send(f"bgapi uuid_exists {uuid}")
+            async with asyncio.timeout(self.query_timeout):
+                return {"true": True, "false": False}.get(await query)
+        except Exception as e:
+            log.warning("uuid_exists failed: %s", type(e).__name__, extra={"call_uuid": uuid})
+            return None
+        finally:
+            self._queries.pop(uuid, None)
+
+    def _orphan(self, uuid: str) -> Leg | None:
+        """The finished call as well as it is known, or None if there is nothing left to do."""
+        if any(key.endswith(f"/{uuid}/metadata.json") for key in self.storage.list("")):
+            self._forget(uuid)
+            return None
+        try:
+            record = json.loads(self.storage.path(f"{PENDING}/{uuid}.json").read_bytes())
+            started: datetime | None = datetime.fromisoformat(record["started_at"])
+            source, caller, callee, sip_call_id = (
+                str(record[k]) for k in ("source", "caller", "callee", "sip_call_id")
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            # never seen answered: the real source, parties and Call-ID are not recoverable
+            started, source, caller, callee, sip_call_id = None, "softphone", "", "", ""
+        # the file's last write is the closest thing to a hangup time
+        recording = _open_recording(self.recordings_dir / f"{uuid}.wav")
+        duration = 0.0
+        if recording:
+            with recording:
+                ended = datetime.fromtimestamp(os.fstat(recording.fileno()).st_mtime, UTC)
+                try:
+                    with wave.open(recording, "rb") as audio:
+                        duration = audio.getnframes() / audio.getframerate()
+                except (wave.Error, EOFError, ZeroDivisionError):
+                    log.warning("recording header unreadable", extra={"call_uuid": uuid})
+        elif started:  # RECORD_STOP was handled, so the baseline is already in the call folder
+            target = self.storage.path(f"{self.call_prefix(uuid, started)}/baseline-stereo.wav")
+            ended = datetime.fromtimestamp(target.stat().st_mtime, UTC) if target.is_file() else started
+        else:
+            self._forget(uuid)
+            return None
+        started = started or ended - timedelta(seconds=duration)
+        return Leg(uuid, source, caller, callee, sip_call_id, started, max(ended, started))
 
     async def _write_metadata(self, leg: Leg, end: dict[str, Any], baseline: str) -> None:
         prefix = self.call_prefix(leg.uuid, leg.started_at)

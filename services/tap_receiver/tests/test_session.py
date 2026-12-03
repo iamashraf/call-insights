@@ -1,10 +1,12 @@
+import contextlib
 import json
+import os
 import wave
 
 import pytest
 from tap_fakes import UUID, FakeStorage, frame
 from tap_receiver.protocol import ProtocolError, parse_frame
-from tap_receiver.session import CallSession
+from tap_receiver.session import CallSession, recover
 
 PREFIX = f"2026/12/02/{UUID}"
 
@@ -107,12 +109,11 @@ def test_resume_with_no_previous_file_records_lost_head(storage: FakeStorage) ->
     assert stats(storage)["frames_missing"] == 10
 
 
-def test_sink_gets_position_and_audio_including_silence_offsets(storage: FakeStorage) -> None:
-    seen: list[tuple[int, int]] = []
-    s = CallSession(storage, PREFIX, sink=lambda off, pcm: seen.append((off, len(pcm))))
-    feed(s, 0)
-    feed(s, 2)
-    assert seen == [(0, 1280), (640, 1280)]
+def test_write_returns_the_position_including_silence(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    assert s.write(parse_frame(frame(0))) == 0
+    assert s.write(parse_frame(frame(2))) == 640
+    assert s.write(parse_frame(frame(2))) is None
     s.finalize(complete=True)
 
 
@@ -170,3 +171,150 @@ def test_loss_next_to_a_pause_when_seq_does_not_advance_over_it(storage: FakeSto
     s.finalize(complete=True)
     assert stats(storage)["frames_missing"] == 2
     assert read_wav(storage)[0] == 1080 * 16
+
+
+PART = f"{PREFIX}/.tap-stereo.wav.part"
+
+
+def test_audio_is_on_disk_before_finalize(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    feed(s, 0)
+    feed(s, 1)
+    data = storage.path(PART).read_bytes()
+    assert data[:4] == b"RIFF" and len(data) == 44 + 2 * 1280
+    s.finalize(complete=True)
+    assert not storage.path(PART).exists()
+
+
+def test_crashed_session_is_recovered(storage: FakeStorage) -> None:
+    crashed = CallSession(storage, PREFIX)
+    feed(crashed, 0)
+    feed(crashed, 1)
+    with storage.path(PART).open("ab") as f:
+        f.write(b"xy")  # cut off mid-sample by the crash
+    recover(storage, PREFIX)
+    assert read_wav(storage)[0] == 2 * 320
+    assert stats(storage)["complete"] is False and stats(storage)["frames_received"] == 2
+    assert not storage.path(PART).exists()
+
+
+def test_resume_after_a_crash_keeps_the_audio(storage: FakeStorage) -> None:
+    feed(CallSession(storage, PREFIX), 0)
+    s = CallSession(storage, PREFIX, resumed=True, last_seq=0)
+    feed(s, 1)
+    s.finalize(complete=True)
+    n, pcm = read_wav(storage)
+    assert n == 2 * 320 and pcm[:4] != bytes(4)
+
+
+def test_fresh_start_after_finalize_appends(storage: FakeStorage) -> None:
+    first = CallSession(storage, PREFIX)
+    feed(first, 0)
+    feed(first, 1)
+    first.finalize(complete=True)
+    again = CallSession(storage, PREFIX)
+    feed(again, 0)
+    again.finalize(complete=True)
+    n, pcm = read_wav(storage)
+    assert n == 3 * 320 and pcm[:4] != bytes(4)
+    assert stats(storage)["frames_received"] == 3 and stats(storage)["reconnects"] == 1
+
+
+def test_unreadable_previous_audio_is_kept_aside(storage: FakeStorage) -> None:
+    storage.put(f"{PREFIX}/tap-stereo.wav", b"garbage")
+    s = CallSession(storage, PREFIX)
+    s.finalize(complete=True)
+    assert storage.path(f"{PREFIX}/tap-stereo.unreadable.wav").read_bytes() == b"garbage"
+
+
+def test_long_pause_is_not_limited_by_the_gap_cap(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    feed(s, 0, ts=0)
+    s.pause(20)
+    s.resume(30 * 60 * 1000)
+    feed(s, 1, ts=30 * 60 * 1000)
+    s.finalize(complete=True)
+    assert read_wav_frames(storage) == (30 * 60 * 1000 + 20) * 16
+    assert stats(storage)["frames_missing"] == 0
+
+
+def test_pause_longer_than_the_call_cap_is_refused(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    s.pause(20)
+    with pytest.raises(ProtocolError):
+        feed(s, 0, ts=5 * 60 * 60 * 1000)
+    s.finalize(complete=False)
+
+
+def test_first_frame_after_a_reconnect_may_jump(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    feed(s, 0)
+    s.reconnected()
+    feed(s, 1, ts=20 * 60 * 1000)
+    s.finalize(complete=True)
+
+
+def test_silence_is_not_written_byte_by_byte(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    sizes: list[int] = []
+    real = s._file.write
+
+    def spy(data: bytes) -> int:
+        sizes.append(len(data))
+        return real(data)
+
+    s._file.write = spy  # type: ignore[method-assign,assignment]
+    feed(s, 0)
+    feed(s, 1, ts=9 * 60 * 1000)
+    assert sizes == [1280, 1280]
+    s.finalize(complete=True)
+    assert read_wav_frames(storage) == (9 * 60 * 1000 + 20) * 16
+
+
+@pytest.mark.parametrize(("broken", "published"), [("fsync", True), ("replace", False)])
+def test_finalize_failure_closes_the_file_and_still_writes_stats(
+    storage: FakeStorage, monkeypatch: pytest.MonkeyPatch, broken: str, published: bool
+) -> None:
+    s = CallSession(storage, PREFIX)
+    feed(s, 0)
+    real = getattr(os, broken)
+
+    def fail(*args: object) -> None:
+        # FakeStorage.put renames too, so only the audio rename fails
+        if broken == "fsync" or str(args[0]).endswith(".part"):
+            raise OSError("disk")
+        real(*args)
+
+    monkeypatch.setattr(os, broken, fail)
+    with contextlib.nullcontext() if published else pytest.raises(OSError):
+        s.finalize(complete=True)  # raises for the server to log, after the stats are written
+    monkeypatch.undo()
+    assert s._file.closed
+    assert stats(storage)["complete"] is False
+    names = sorted(p.name for p in storage.path(PREFIX).iterdir())
+    if published:
+        assert names == ["tap-stats.json", "tap-stereo.wav"]
+    else:  # the audio stays where the next start recovers it
+        assert names == [".tap-stereo.wav.part", "tap-stats.json"]
+        recover(storage, PREFIX)
+        assert read_wav(storage)[0] == 320
+
+
+def read_wav_frames(storage: FakeStorage) -> int:
+    with wave.open(str(storage.path(f"{PREFIX}/tap-stereo.wav"))) as w:
+        return int(w.getnframes())
+
+
+def test_a_failed_close_still_publishes_but_is_not_complete(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    feed(s, 0)
+    real = s._file.close
+
+    def fail() -> None:
+        real()
+        raise OSError("flush failed")
+
+    s._file.close = fail  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        s.finalize(complete=True)
+    assert read_wav(storage)[0] == 320 and stats(storage)["complete"] is False

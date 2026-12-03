@@ -5,7 +5,7 @@ import importlib
 import logging
 import re
 import ssl
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from datetime import UTC, datetime
 from os import environ
 from pathlib import Path
@@ -26,6 +26,11 @@ def _insights(name: str) -> Any:
     return importlib.import_module(f"insights.{name}")
 
 
+def _log_failure(task: asyncio.Task[None]) -> None:
+    if not task.cancelled() and (error := task.exception()):
+        log.error("sweep failed: %s", type(error).__name__)
+
+
 class EslLink:
     def __init__(self, host: str, port: int, ssl_context: ssl.SSLContext | None, password: str) -> None:
         self.host, self.port = host, port
@@ -38,30 +43,44 @@ class EslLink:
             raise ConnectionError("ESL not connected")
         await esl.send(self._writer, command)
 
-    async def session(self, handle: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
-        """One connection; raises when it ends."""
+    async def session(
+        self,
+        handle: Callable[[dict[str, Any]], Awaitable[None]],
+        on_connect: Callable[[], Coroutine[Any, Any, None]] | None = None,
+    ) -> None:
+        """One connection; raises when it ends. on_connect runs beside the event loop of that connection."""
         async with asyncio.timeout(10):
             reader, writer = await asyncio.open_connection(self.host, self.port, ssl=self._ssl)
+        connected: asyncio.Task[None] | None = None
         try:
             async with asyncio.timeout(10):
                 await esl.login(reader, writer, self._password)
             self._writer = writer
             log.info("ESL connected")
+            if on_connect:  # a task: it needs the replies this loop reads
+                connected = asyncio.create_task(on_connect())
+                connected.add_done_callback(_log_failure)
             async for event in esl.events(reader):
                 try:
                     await handle(event)
                 except Exception as e:  # one bad event must not drop the connection
                     log.error("event handling failed: %s", type(e).__name__)
         finally:
+            if connected:
+                connected.cancel()
             self._writer = None
             writer.close()
 
-    async def run(self, handle: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
+    async def run(
+        self,
+        handle: Callable[[dict[str, Any]], Awaitable[None]],
+        on_connect: Callable[[], Coroutine[Any, Any, None]] | None = None,
+    ) -> None:
         delay = 0.5
         while True:
             started = asyncio.get_running_loop().time()
             try:
-                await self.session(handle)
+                await self.session(handle, on_connect)
             except (OSError, EslError, TimeoutError, asyncio.IncompleteReadError) as e:
                 log.warning("ESL connection lost: %s", type(e).__name__)
             if asyncio.get_running_loop().time() - started > 60:
@@ -114,7 +133,7 @@ def build(env: Mapping[str, str], secrets: Path) -> tuple[EslLink, Controller]:
 async def main() -> None:
     _insights("logging").setup("rec-controller")
     link, controller = build(environ, SECRETS)
-    await link.run(controller.handle)
+    await link.run(controller.handle, controller.sweep)
 
 
 if __name__ == "__main__":

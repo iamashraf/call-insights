@@ -1,11 +1,17 @@
-"""One call's tap-stereo.wav and tap-stats.json. Survives reconnects; owned by the server."""
+"""One call's tap-stereo.wav and tap-stats.json. Survives reconnects; owned by the server.
+
+Audio goes straight into a hidden .part file, header first, and is renamed into place at finalize.
+A crash leaves the .part file, which recover() publishes. Opening and finalizing do disk work: the
+server runs both off the event loop. write() only appends one frame (silence is a file extension).
+"""
 
 import json
 import logging
+import os
+import struct
 import wave
-from collections.abc import Callable
 from pathlib import Path
-from typing import BinaryIO, Protocol
+from typing import Protocol
 
 from tap_receiver.protocol import Frame, ProtocolError
 
@@ -17,77 +23,163 @@ MAX_GAP_MS = 10 * 60 * 1000  # one hostile seq or ts must not write gigabytes of
 MAX_CALL_MS = 4 * 60 * 60 * 1000
 MAX_GAPS_LISTED = 1000
 PAUSE_FILL_MS = 100  # smaller ts jumps are capture jitter
-
-Sink = Callable[[int, bytes], None]  # (sample offset, stereo PCM); must not block
+HEADER_BYTES = 44
+WAV_NAME = "tap-stereo.wav"
+PART_NAME = ".tap-stereo.wav.part"  # hidden from Storage.list
+COPY_NAME = ".tap-stereo.wav.copy"
 
 
 class Storage(Protocol):
     def path(self, key: str) -> Path: ...
-    def open_writer(self, key: str) -> BinaryIO: ...
     def put(self, key: str, data: bytes) -> None: ...
 
 
+def _header(data_bytes: int) -> bytes:
+    """Canonical 16 kHz stereo 16-bit PCM WAV header."""
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", HEADER_BYTES - 8 + data_bytes, b"WAVE",
+        b"fmt ", 16, 1, 2, 16000, 64000, 4, 16,
+        b"data", data_bytes,
+    )  # fmt: skip
+
+
+def _create(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+    with os.fdopen(fd, "wb") as f:
+        os.fchmod(f.fileno(), 0o640)
+        f.write(_header(0))
+
+
+def _publish(part: Path) -> bool:
+    """Sets the sizes from what is on disk and renames into place. False if it may not be durable."""
+    durable = True
+    try:
+        with part.open("r+b") as f:
+            data = max(f.seek(0, os.SEEK_END) - HEADER_BYTES, 0) // 4 * 4
+            f.truncate(HEADER_BYTES + data)
+            f.seek(0)
+            f.write(_header(data))
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        durable = False
+        log.error("tap audio not synced: %s", type(e).__name__)
+    os.replace(part, part.with_name(WAV_NAME))
+    return durable
+
+
+def _read_stats(storage: Storage, prefix: str) -> tuple[int, int, int, list[dict[str, int]]] | None:
+    try:
+        stats = json.loads(storage.path(f"{prefix}/tap-stats.json").read_bytes())
+        return (
+            int(stats["frames_received"]),
+            int(stats["frames_missing"]),
+            int(stats["reconnects"]),
+            list(stats["gaps"]),
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _put_stats(
+    storage: Storage,
+    prefix: str,
+    received: int,
+    missing: int,
+    reconnects: int,
+    gaps: list[dict[str, int]],
+    complete: bool,
+) -> None:
+    stats = {
+        "frames_received": received,
+        "frames_missing": missing,
+        "reconnects": reconnects,
+        "gaps": gaps,
+        "complete": complete,
+    }
+    storage.put(f"{prefix}/tap-stats.json", json.dumps(stats).encode())
+
+
+def recover(storage: Storage, prefix: str) -> None:
+    """Publishes the audio a crash (or a failed finalize) left behind."""
+    part = storage.path(f"{prefix}/{PART_NAME}")
+    storage.path(f"{prefix}/{COPY_NAME}").unlink(missing_ok=True)
+    if not part.is_file():
+        return
+    samples = max(part.stat().st_size - HEADER_BYTES, 0) // 4
+    if not samples:
+        part.unlink()  # nothing in it; keep whatever was published before
+        return
+    _publish(part)
+    received, missing, reconnects, gaps = _read_stats(storage, prefix) or (0, 0, 0, [])
+    # the counters died with the process: frames_received then includes any silence
+    _put_stats(storage, prefix, max(received, samples // 320), missing, reconnects, gaps, False)
+    log.warning("recovered tap audio", extra={"call_uuid": prefix.rsplit("/", 1)[-1]})
+
+
 class CallSession:
-    # shortcut: audio is published when the session finalizes, so a hard crash (not SIGTERM) loses
-    # what was received before it. Use a recoverable partial file if that has to survive.
-    def __init__(
-        self,
-        storage: Storage,
-        prefix: str,
-        resumed: bool = False,
-        last_seq: int | None = None,
-        sink: Sink | None = None,
-    ) -> None:
+    """Opening continues any audio already saved for this call; nothing earlier is overwritten."""
+
+    def __init__(self, storage: Storage, prefix: str, resumed: bool = False, last_seq: int | None = None):
         self._storage = storage
-        self._wav_key = f"{prefix}/tap-stereo.wav"
-        self._stats_key = f"{prefix}/tap-stats.json"
-        self.sink = sink
+        self._prefix = prefix
+        self._wav_path = storage.path(f"{prefix}/{WAV_NAME}")
+        self._part = storage.path(f"{prefix}/{PART_NAME}")
         self.received = self.missing = self.reconnects = 0
         self.gaps: list[dict[str, int]] = []
         self.pos = 0  # samples per channel written
         self.next_seq = 0
         self.closed = False
-        self._first_may_jump = False
+        self._base_ms = 0  # where this tap's ts_ms 0 falls in the file
+        # a resumed tap may have run on for a long time that we never saw
+        self._first_may_jump = resumed
         self._pause: tuple[int, int | None] | None = None  # (from, to) in ts_ms, until audio passes it
-        previous = storage.path(self._wav_key)
-        has_previous = resumed and previous.is_file()
-        self._file = storage.open_writer(self._wav_key)
-        self._wav = wave.open(self._file, "wb")
-        self._wav.setnchannels(2)
-        self._wav.setsampwidth(2)
-        self._wav.setframerate(16000)
-        if not resumed:
-            return
-        self.next_seq = 0 if last_seq is None else last_seq + 1
-        try:
-            reloaded = has_previous and self._reload(previous)
-        except BaseException as e:
-            # discard: a writer left open would publish the partial copy over the previous audio
-            self._file.__exit__(type(e), e, e.__traceback__)
-            raise
-        if not reloaded:
-            self._first_may_jump = True
-            self._lost(self.next_seq * FRAME_MS, self.next_seq)
-        self.reconnects += 1
+        self._part.parent.mkdir(parents=True, exist_ok=True)
+        recover(storage, prefix)
+        continued = self._wav_path.is_file() and self._reload()
+        if not continued:
+            _create(self._part)
+        self._file = self._part.open("r+b")
+        if resumed:
+            self.next_seq = 0 if last_seq is None else last_seq + 1
+            if not continued:
+                self._lost(self.next_seq * FRAME_MS, self.next_seq)
+        elif continued:  # a new tap on a call that already has audio: append to it
+            self._base_ms = self.pos // SAMPLES_PER_MS
+        if resumed or continued:
+            self.reconnects += 1
 
-    def _reload(self, previous: Path) -> bool:
+    def _reload(self) -> bool:
+        """Copies the saved audio into a new .part. The published file stays until finalize."""
+        copy = self._part.with_name(COPY_NAME)
         try:
-            with wave.open(str(previous), "rb") as old:
-                while chunk := old.readframes(16000):
-                    self._wav.writeframesraw(chunk)
-                    self.pos += len(chunk) // 4
+            with wave.open(str(self._wav_path), "rb") as old:
+                _create(copy)
+                with copy.open("ab") as out:
+                    while chunk := old.readframes(16000):
+                        out.write(chunk)
+                        self.pos += len(chunk) // 4
         except (wave.Error, EOFError):
-            log.warning("previous tap audio unreadable")
+            log.warning("previous tap audio unreadable; kept aside")
+            copy.unlink(missing_ok=True)
+            self.pos = 0
+            os.replace(self._wav_path, self._wav_path.with_name("tap-stereo.unreadable.wav"))
             return False
-        try:
-            stats = json.loads(self._storage.path(self._stats_key).read_bytes())
-            self.received = int(stats["frames_received"])
-            self.missing = int(stats["frames_missing"])
-            self.reconnects = int(stats["reconnects"])
-            self.gaps = list(stats["gaps"])
-        except (OSError, ValueError, KeyError, TypeError):
-            log.warning("previous tap stats unreadable")
+        except BaseException:
+            copy.unlink(missing_ok=True)
+            raise
+        # renamed only when whole, so recover() never publishes a shorter copy over the original
+        os.replace(copy, self._part)
+        stats = _read_stats(self._storage, self._prefix)
+        if stats:
+            self.received, self.missing, self.reconnects, self.gaps = stats
         return True
+
+    def reconnected(self) -> None:
+        self.reconnects += 1
+        self._first_may_jump = True
 
     def _lost(self, len_ms: int, frames: int) -> None:
         if frames <= 0:
@@ -114,12 +206,13 @@ class CallSession:
         self._pause = None
         return (ts_ms if end is None else end) - start
 
-    def write(self, frame: Frame) -> None:
+    def write(self, frame: Frame) -> int | None:
+        """Appends a frame. Returns its sample position, or None if it was ignored."""
         if self.closed or frame.seq < self.next_seq:
-            return
+            return None
         hole = frame.seq - self.next_seq
         pos_ms = self.pos // SAMPLES_PER_MS
-        behind = frame.ts_ms - pos_ms
+        behind = self._base_ms + frame.ts_ms - pos_ms
         paused = self._paused_ms(frame.ts_ms)
         # Paused time is silence, not loss. seq may or may not advance over it, so loss comes from
         # the time the pause does not explain, never more than the seq hole.
@@ -127,38 +220,42 @@ class CallSession:
         lost = hole if paused is None else min(hole, max(unexplained, 0))
         jitter = 0 if paused is not None else PAUSE_FILL_MS
         fill_ms = max(lost * FRAME_MS, behind // FRAME_MS * FRAME_MS if behind >= jitter else 0)
+        # pause time is explained, so only the whole-call cap bounds it
         limit = MAX_CALL_MS if self._first_may_jump else MAX_GAP_MS
-        if fill_ms > limit or pos_ms + fill_ms >= MAX_CALL_MS:
+        if fill_ms - (paused or 0) > limit or pos_ms + fill_ms >= MAX_CALL_MS:
             raise ProtocolError("gap or call too long")
+        offset = self.pos + fill_ms * SAMPLES_PER_MS
+        if fill_ms:
+            self._file.truncate(HEADER_BYTES + offset * 4)  # extends with zeros, without writing them
+        self._file.seek(HEADER_BYTES + offset * 4)
+        self._file.write(frame.pcm)
+        self._file.flush()  # to the OS, so a crash of this process keeps it
         self._first_may_jump = False
         self._lost(lost * FRAME_MS, lost)
-        self._silence(fill_ms * SAMPLES_PER_MS)
-        offset = self.pos
-        self._wav.writeframesraw(frame.pcm)
-        self.pos += len(frame.pcm) // 4
+        self.pos = offset + len(frame.pcm) // 4
         self.received += 1
         self.next_seq = frame.seq + 1
-        if self.sink:
-            self.sink(offset, frame.pcm)
-
-    def _silence(self, samples: int) -> None:
-        self.pos += samples
-        while samples > 0:
-            n = min(samples, 16000)
-            self._wav.writeframesraw(bytes(n * 4))
-            samples -= n
+        return offset
 
     def finalize(self, complete: bool) -> None:
+        """Always closes the file and writes stats; a .part that cannot be renamed stays for recover()."""
         if self.closed:
             return
         self.closed = True
-        self._wav.close()  # patches the sizes; leaves our file object open
-        self._file.close()  # publishes atomically
-        stats = {
-            "frames_received": self.received,
-            "frames_missing": self.missing,
-            "reconnects": self.reconnects,
-            "gaps": self.gaps,
-            "complete": complete,
-        }
-        self._storage.put(self._stats_key, json.dumps(stats).encode())
+        closed = durable = False
+        try:
+            try:
+                self._file.close()
+                closed = True
+            finally:
+                durable = _publish(self._part) and closed
+        finally:
+            _put_stats(
+                self._storage,
+                self._prefix,
+                self.received,
+                self.missing,
+                self.reconnects,
+                self.gaps,
+                complete and durable,
+            )

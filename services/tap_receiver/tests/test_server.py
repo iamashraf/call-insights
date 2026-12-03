@@ -1,6 +1,8 @@
 import asyncio
 import json
 import ssl
+import threading
+import time
 import wave
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -9,7 +11,9 @@ import pytest
 import trustme
 from tap_fakes import UUID, FakeStorage, call_prefix, frame, start_msg
 from tap_receiver.live import LiveAnalyzer, LiveCall
+from tap_receiver.protocol import parse_frame
 from tap_receiver.server import TapServer
+from tap_receiver.session import CallSession
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidStatus
 
@@ -234,17 +238,17 @@ def test_fresh_start_cannot_overwrite_live_call(storage: FakeStorage) -> None:
 
 
 def test_storage_failure_closes_only_that_tap(storage: FakeStorage) -> None:
-    real = storage.open_writer
+    real = storage.path
 
     def broken(key: str) -> Any:
         raise OSError("disk full")
 
     async def scenario(dial: Dial, tap: TapServer) -> None:
-        storage.open_writer = broken  # type: ignore[method-assign]
+        storage.path = broken  # type: ignore[method-assign]
         async with dial() as ws:
             await ws.send(start_msg())
             assert await closed(ws) == 1011
-        storage.open_writer = real  # type: ignore[method-assign]
+        storage.path = real  # type: ignore[method-assign]
         async with dial() as ws:
             await ws.send(start_msg())
             await ws.send('{"type":"stop","reason":"hangup"}')
@@ -380,3 +384,77 @@ def test_shutdown_saves_audio_before_waiting_for_peers(storage: FakeStorage) -> 
             await closing
 
     run(storage, scenario, resume_grace=60)
+
+
+OTHER = "7f1c2b3a-1111-4222-8333-944455556666"
+
+
+@pytest.mark.parametrize("slow", ["finalize", "_reload"])
+def test_slow_disk_work_does_not_stall_other_taps(
+    storage: FakeStorage, monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    release, entered = threading.Event(), threading.Event()
+    stalled: list[bool] = []
+    real = getattr(CallSession, slow)
+
+    def blocking(self: CallSession, *args: Any) -> Any:
+        if UUID in str(self._wav_path):
+            entered.set()
+            stalled.append(not release.wait(2))  # True: nothing else ran to release us
+        return real(self, *args)
+
+    monkeypatch.setattr(CallSession, slow, blocking)
+    if slow == "_reload":
+        first = CallSession(storage, PREFIX)
+        first.finalize(complete=False)
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as a, dial() as b:
+            await a.send(start_msg(resumed=slow == "_reload"))
+            await a.send('{"type":"stop","reason":"hangup"}')
+            await until(entered.is_set)
+            await b.send(start_msg(call_uuid=OTHER))
+            await send(b, 0)
+            await b.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: storage.path(f"2026/12/02/{OTHER}/tap-stats.json").exists())
+            release.set()
+            await until(lambda: len(stalled) == 1)
+
+    run(storage, scenario)
+    assert stalled == [False]
+
+
+def test_late_resume_waits_for_the_finalize_in_progress(
+    storage: FakeStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = CallSession.finalize
+
+    def slow(self: CallSession, complete: bool) -> None:
+        time.sleep(0.2)
+        real(self, complete)
+
+    monkeypatch.setattr(CallSession, "finalize", slow)
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+        await asyncio.sleep(0.1)  # grace 0.05 s has expired and finalize is running
+        async with dial() as ws:
+            await ws.send(start_msg(resumed=True, last_seq=0))
+            await send(ws, 1)
+            await ws.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: done(storage) and stats(storage)["complete"] is True)
+        assert frames_in_wav(storage) == 2
+
+    run(storage, scenario, resume_grace=0.05)
+
+
+def test_recover_publishes_what_a_crash_left(storage: FakeStorage) -> None:
+    CallSession(storage, PREFIX).write(parse_frame(frame(0)))
+
+    async def main() -> None:
+        await TapServer(storage, call_prefix, TOKEN).recover(storage.root)
+
+    asyncio.run(main())
+    assert frames_in_wav(storage) == 1 and stats(storage)["complete"] is False

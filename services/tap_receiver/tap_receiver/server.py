@@ -5,10 +5,14 @@ import hmac
 import logging
 import ssl
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from http import HTTPStatus
+from pathlib import Path
 from typing import Protocol
+from weakref import WeakValueDictionary
 
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
@@ -24,7 +28,7 @@ from tap_receiver.protocol import (
     parse_frame,
     parse_text,
 )
-from tap_receiver.session import CallSession, Storage
+from tap_receiver.session import PART_NAME, CallSession, Storage, recover
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +56,10 @@ def _peer_names(connection: ServerConnection) -> set[str]:
     return names
 
 
+def _leftovers(root: Path) -> list[Path]:
+    return list(root.glob(f"*/*/*/*/{PART_NAME}"))
+
+
 class TapServer:
     def __init__(
         self,
@@ -77,7 +85,30 @@ class TapServer:
         self._connections = 0
         self._taps: dict[str, _Tap] = {}
         self._closing: set[asyncio.Task[None]] = set()
+        self._expiring: set[asyncio.Task[None]] = set()
+        # one per call: opening and finalizing the same call must not overlap
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        # not the default executor: live analysis threads must not delay audio files
+        self._disk = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tap-disk")
         self._server: Server | None = None
+
+    def _lock(self, uuid: str) -> asyncio.Lock:
+        lock = self._locks.get(uuid)
+        if lock is None:
+            lock = self._locks[uuid] = asyncio.Lock()
+        return lock
+
+    async def _on_disk[T](self, work: Callable[[], T]) -> T:
+        return await asyncio.get_running_loop().run_in_executor(self._disk, work)
+
+    async def recover(self, root: Path) -> None:
+        """Run before serve(): publishes audio left by a crash."""
+        for part in await self._on_disk(partial(_leftovers, root)):
+            prefix = part.parent.relative_to(root).as_posix()
+            try:
+                await self._on_disk(partial(recover, self._storage, prefix))
+            except Exception as e:
+                log.error("tap recovery failed: %s", type(e).__name__)
 
     async def serve(self, host: str | None, port: int, ssl_context: ssl.SSLContext) -> Server:
         self._server = await serve(
@@ -95,14 +126,18 @@ class TapServer:
     async def close(self) -> None:
         if self._server:
             self._server.close()
-        self._finalize_all()  # first: a slow peer must not use up the container's stop grace
+        await self._finalize_all()  # first: a slow peer must not use up the container's stop grace
         if self._server:
             await self._server.wait_closed()
-        self._finalize_all()  # a start that was already in flight
+        await self._finalize_all()  # a start that was already in flight
 
-    def _finalize_all(self) -> None:
-        for uuid in list(self._taps):
-            self._finalize(uuid, complete=False)
+    async def _finalize_all(self) -> None:
+        await asyncio.gather(*(self._finalize(uuid, False) for uuid in list(self._taps)), *self._expiring)
+
+    def _expire(self, uuid: str, ws: ServerConnection) -> None:
+        task = asyncio.create_task(self._finalize(uuid, False, ws))
+        self._expiring.add(task)
+        task.add_done_callback(self._expiring.discard)
 
     def _check_request(self, connection: ServerConnection, request: Request) -> Response | None:
         if request.path != "/tap":
@@ -128,7 +163,7 @@ class TapServer:
             start = parse_text(first) if isinstance(first, str) else None
             if not isinstance(start, Start):
                 raise ProtocolError("start must be first")
-            self._attach(start, ws)
+            await self._attach(start, ws)
             uuid = start.call_uuid
             await self._stream(uuid, ws)
         except (ProtocolError, TimeoutError) as e:
@@ -143,41 +178,42 @@ class TapServer:
             self._connections -= 1
             tap = self._taps.get(uuid) if uuid else None
             if uuid and tap and tap.ws is ws:
-                tap.expiry = asyncio.get_running_loop().call_later(
-                    self._resume_grace, self._finalize, uuid, False
-                )
+                tap.expiry = asyncio.get_running_loop().call_later(self._resume_grace, self._expire, uuid, ws)
 
-    def _attach(self, start: Start, ws: ServerConnection) -> None:
+    async def _attach(self, start: Start, ws: ServerConnection) -> None:
         uuid = start.call_uuid
-        tap = self._taps.get(uuid)
-        if tap:
-            if not start.resumed:
-                raise ProtocolError("call already tapped")
-            if tap.expiry:
-                tap.expiry.cancel()
-                tap.expiry = None
-            old, tap.ws = tap.ws, ws
-            tap.session.reconnects += 1
-            # not awaited: a half-open peer must not delay the new connection's audio
-            closing = asyncio.create_task(old.close(1001, "replaced"))
-            self._closing.add(closing)
-            closing.add_done_callback(self._closing.discard)
-            return
-        live = self._start_live(uuid)
-        try:
-            session = CallSession(
-                self._storage,
-                self._call_prefix(uuid, start.call_started_at),
-                resumed=start.resumed,
-                last_seq=start.last_seq,
-                sink=self._sink(uuid, live) if live else None,
-            )
-        except BaseException:
-            if live:
-                live.close()
-            raise
-        self._taps[uuid] = _Tap(session, live, ws)
-        log.info("tap started", extra={"call_uuid": uuid})
+        async with self._lock(uuid):  # waits for a finalize of this call to finish
+            tap = self._taps.get(uuid)
+            if tap:
+                if not start.resumed:
+                    raise ProtocolError("call already tapped")
+                if tap.expiry:
+                    tap.expiry.cancel()
+                    tap.expiry = None
+                old, tap.ws = tap.ws, ws
+                tap.session.reconnected()
+                # not awaited: a half-open peer must not delay the new connection's audio
+                closing = asyncio.create_task(old.close(1001, "replaced"))
+                self._closing.add(closing)
+                closing.add_done_callback(self._closing.discard)
+                return
+            live = self._start_live(uuid)
+            try:
+                session = await self._on_disk(
+                    partial(
+                        CallSession,
+                        self._storage,
+                        self._call_prefix(uuid, start.call_started_at),
+                        resumed=start.resumed,
+                        last_seq=start.last_seq,
+                    )
+                )
+            except BaseException:
+                if live:
+                    live.close()
+                raise
+            self._taps[uuid] = _Tap(session, live, ws)
+            log.info("tap started", extra={"call_uuid": uuid})
 
     def _start_live(self, uuid: str) -> LiveCall | None:
         try:
@@ -187,14 +223,11 @@ class TapServer:
             return None
 
     @staticmethod
-    def _sink(uuid: str, live: LiveCall) -> Callable[[int, bytes], None]:
-        def feed(offset: int, pcm: bytes) -> None:
-            try:
-                live.feed(offset, pcm)
-            except Exception as e:  # analysis must never stop audio writing
-                log.debug("live feed failed: %s", type(e).__name__, extra={"call_uuid": uuid})
-
-        return feed
+    def _feed(uuid: str, live: LiveCall, offset: int, pcm: bytes) -> None:
+        try:
+            live.feed(offset, pcm)
+        except Exception as e:  # analysis must never stop audio writing
+            log.debug("live feed failed: %s", type(e).__name__, extra={"call_uuid": uuid})
 
     async def _stream(self, uuid: str, ws: ServerConnection) -> None:
         async for message in ws:
@@ -202,31 +235,37 @@ class TapServer:
             if not tap or tap.ws is not ws:  # finalized or taken over
                 return
             if isinstance(message, bytes):
-                tap.session.write(parse_frame(message))
+                frame = parse_frame(message)
+                offset = tap.session.write(frame)
+                if offset is not None and tap.live:
+                    self._feed(uuid, tap.live, offset, frame.pcm)
                 continue
             parsed = parse_text(message)
             if isinstance(parsed, Start):
                 raise ProtocolError("second start")
             if isinstance(parsed, Stop):
-                self._finalize(uuid, complete=True)
+                await self._finalize(uuid, True, ws)
             elif isinstance(parsed, TapEvent) and parsed.event == "pause":
                 tap.session.pause(parsed.ts_ms)
             elif isinstance(parsed, TapEvent) and parsed.event == "resume":
                 tap.session.resume(parsed.ts_ms)
 
-    def _finalize(self, uuid: str, complete: bool) -> None:
-        tap = self._taps.pop(uuid, None)
-        if not tap:
-            return
-        if tap.expiry:
-            tap.expiry.cancel()
-        try:
-            tap.session.finalize(complete)
-            log.info("tap finalized complete=%s", complete, extra={"call_uuid": uuid})
-        except Exception as e:
-            log.error("tap finalize failed: %s", type(e).__name__, extra={"call_uuid": uuid})
-        if tap.live:
+    async def _finalize(self, uuid: str, complete: bool, ws: ServerConnection | None = None) -> None:
+        """With ws, only if that connection still owns the tap."""
+        async with self._lock(uuid):
+            tap = self._taps.get(uuid)
+            if not tap or (ws and tap.ws is not ws):
+                return
+            del self._taps[uuid]  # no more writes: the session now belongs to the disk thread
+            if tap.expiry:
+                tap.expiry.cancel()
+            if tap.live:
+                try:
+                    tap.live.close()
+                except Exception as e:
+                    log.error("live close failed: %s", type(e).__name__, extra={"call_uuid": uuid})
             try:
-                tap.live.close()
+                await self._on_disk(partial(tap.session.finalize, complete))
+                log.info("tap finalized complete=%s", complete, extra={"call_uuid": uuid})
             except Exception as e:
-                log.error("live close failed: %s", type(e).__name__, extra={"call_uuid": uuid})
+                log.error("tap finalize failed: %s", type(e).__name__, extra={"call_uuid": uuid})

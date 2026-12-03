@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
 import json
+import os
+import wave
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +32,10 @@ class Storage:
         with self.open_writer(key) as f:
             f.write(data)
 
+    def list(self, prefix: str) -> list[str]:
+        keys = (p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
+        return sorted(k for k in keys if k.startswith(prefix))
+
 
 def prefix(uuid: str, started_at: datetime) -> str:
     return f"{started_at:%Y/%m/%d}/{uuid}"
@@ -44,6 +50,7 @@ class World:
         self.events: list[tuple[str, dict[str, Any]]] = []
         self.jobs: list[str] = []
         self.job_failures = 0
+        self.spawned: list[asyncio.Future[None]] = []
 
         async def post_event(kind: str, uuid: str, data: dict[str, Any]) -> None:
             self.events.append((kind, data))
@@ -374,5 +381,211 @@ def test_records_keep_raw_values_while_the_command_is_sanitized(tmp_path: Path) 
         assert json.loads(w.commands[0].split(" ")[5])["metadata"]["sip_call_id"] == "abcde@host"
         assert (w.metadata()["sip_call_id"], w.metadata()["caller"]) == (raw, "+44 20")
         assert w.events[0][1]["caller"] == "+44 20"
+
+    run(tmp_path, scenario)
+
+
+def tokenize(command: str) -> list[str]:
+    """FreeSWITCH v1.11.4 switch_utils.c: separate_string_blank_delim, then cleanup_separated_string."""
+    raw, i, quoted, current = [], 0, False, ""
+    while i < len(command):
+        c = command[i]
+        if c == "\\":
+            current += command[i : i + 2]
+            i += 2
+            continue
+        if c == "'":
+            quoted = not quoted
+        if c == " " and not quoted:
+            raw.append(current)
+            current = ""
+            while i < len(command) and command[i] == " ":
+                i += 1
+            continue
+        current += c
+        i += 1
+    raw.append(current)
+    return [cleanup(token) for token in raw if token]
+
+
+def cleanup(token: str) -> str:
+    out, i, quoted, end = "", 0, False, 0
+    token = token.lstrip(" ")
+    escapes = {"n": "\n", "r": "\r", "t": "\t", "s": " "}
+    while i < len(token):
+        c, nxt = token[i], token[i + 1 : i + 2]
+        if c == "\\" and (nxt in ("'", '"', "\\") or nxt in escapes):
+            out += escapes.get(nxt, nxt)
+            end, i = len(out), i + 2
+            continue
+        if c == "'" and (quoted or "'" in token[i + 1 :]):
+            quoted = not quoted
+            if quoted:
+                end = len(out)
+        else:
+            out += c
+            if c != " " or quoted:
+                end = len(out)
+        i += 1
+    return out[:end]
+
+
+def test_tokenizer_port_matches_the_rules_it_copies() -> None:
+    assert tokenize("a  'b c' d\\se") == ["a", "b c", "d e"]
+    assert tokenize('x {"k":"a b"}') == ["x", '{"k":"a', 'b"}']
+
+
+@pytest.mark.parametrize(
+    "value", ["1001", "a b", "o'neil", "x\\sy", 'q"q', "\\'", "${api shutdown}", "^^:a:b", "\u00e9\t\n"]
+)
+def test_bgapi_argument_survives_the_freeswitch_tokenizer(tmp_path: Path, value: str) -> None:
+    async def scenario(w: World) -> None:
+        over = {
+            "Caller-Caller-ID-Number": value,
+            "Caller-Destination-Number": value,
+            "variable_sip_call_id": value,
+        }
+        await w.controller.handle(event("CHANNEL_ANSWER", **over))
+        argument = w.commands[0].removeprefix("bgapi audio_tap ")
+        uuid, verb, url, options = argument.split(" ")
+        assert tokenize(argument) == [uuid, verb, url, options]
+        assert json.loads(options)["metadata"]["call_source"] == "softphone"
+        assert "$" not in argument
+        await w.controller.drain()
+
+    run(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "fifo"])
+def test_recording_is_opened_without_following_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    async def scenario(w: World) -> None:
+        path = w.recordings / f"{UUID}.wav"
+        secret = tmp_path / "secret"
+        secret.write_bytes(b"password")
+        if kind == "symlink":
+            path.symlink_to(secret)
+            # as if the link replaced the file after any check by name
+            monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+        else:
+            os.mkfifo(path)
+        await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE"))
+        await w.controller.drain()
+        assert w.jobs == []
+        assert not w.storage.path(f"{PREFIX}/baseline-stereo.wav").exists()
+
+    run(tmp_path, scenario)
+
+
+PENDING = f"pending/{UUID}.json"
+
+
+def freeswitch(w: World, alive: set[str]) -> None:
+    """Answers `bgapi uuid_exists` with a BACKGROUND_JOB event."""
+
+    async def send(command: str) -> None:
+        w.commands.append(command)
+        if command.startswith("bgapi uuid_exists "):
+            uuid = command.split(" ")[2]
+            reply = {
+                "Event-Name": "BACKGROUND_JOB",
+                "Job-Command": "uuid_exists",
+                "Job-Command-Arg": uuid,
+                "_body": "true" if uuid in alive else "false",
+            }
+            asyncio.get_running_loop().call_soon(
+                lambda: w.spawned.append(asyncio.ensure_future(w.controller.handle(reply)))
+            )
+
+    w.controller.send = send
+
+
+def wav_recording(path: Path, seconds: int, ended: float) -> None:
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(2)
+        out.setsampwidth(2)
+        out.setframerate(8000)
+        out.writeframes(bytes(seconds * 32000))
+    os.utime(path, (ended, ended))
+
+
+@pytest.mark.parametrize("record_stop_seen", [False, True])
+def test_sweep_completes_a_call_whose_hangup_was_missed(tmp_path: Path, record_stop_seen: bool) -> None:
+    async def scenario(w: World) -> None:
+        freeswitch(w, alive=set())
+        await w.controller.handle(event("CHANNEL_ANSWER"))
+        await w.controller.drain()
+        w.record()
+        ended = ANSWERED / 1_000_000 + 30
+        os.utime(w.recordings / f"{UUID}.wav", (ended, ended))
+        if record_stop_seen:
+            await w.controller.handle(event("RECORD_STOP"))
+            await w.controller.drain()
+            os.utime(w.storage.path(f"{PREFIX}/baseline-stereo.wav"), (ended, ended))
+        w.tap()
+        await w.controller.sweep()
+        await w.controller.drain()
+        meta = w.metadata()
+        assert (meta["caller"], meta["sip_call_id"], meta["duration_s"]) == ("1001", "a84b@host", 30.0)
+        assert w.jobs == [UUID]
+        assert not w.storage.path(PENDING).exists()
+        await w.controller.sweep()
+        await w.controller.drain()
+        assert w.jobs == [UUID]
+
+    run(tmp_path, scenario)
+
+
+def test_sweep_completes_a_call_it_never_saw(tmp_path: Path) -> None:
+    async def scenario(w: World) -> None:
+        freeswitch(w, alive=set())
+        wav_recording(w.recordings / f"{UUID}.wav", 5, ANSWERED / 1_000_000 + 5)
+        await w.controller.sweep()
+        await w.controller.drain()
+        meta = w.metadata()
+        assert (meta["source"], meta["caller"], meta["duration_s"]) == ("softphone", "", 5.0)
+        assert meta["started_at"] == "2025-12-02T10:00:00+00:00"
+        assert w.jobs == [UUID]
+
+    run(tmp_path, scenario)
+
+
+@pytest.mark.parametrize("answer", ["alive", "silent"])
+def test_sweep_leaves_calls_it_cannot_prove_finished(tmp_path: Path, answer: str) -> None:
+    async def scenario(w: World) -> None:
+        if answer == "alive":
+            freeswitch(w, alive={UUID})
+        w.record()
+        (w.recordings / "not-a-uuid api shutdown.wav").write_bytes(b"x")
+        await w.controller.sweep()
+        await w.controller.drain()
+        assert w.jobs == [] and (w.recordings / f"{UUID}.wav").exists()
+        assert [c for c in w.commands if c != f"bgapi uuid_exists {UUID}"] == []
+
+    run(tmp_path, scenario, query_timeout=0.05)
+
+
+def test_failed_copy_is_retried_by_the_next_sweep(tmp_path: Path) -> None:
+    async def scenario(w: World) -> None:
+        freeswitch(w, alive=set())
+        await w.controller.handle(event("CHANNEL_ANSWER"))
+        await w.controller.drain()
+        w.record()
+        real = w.storage.open_writer
+
+        def full(key: str) -> BinaryIO:
+            if key.endswith("baseline-stereo.wav"):
+                raise OSError("disk full")
+            return real(key)
+
+        w.storage.open_writer = full  # type: ignore[method-assign]
+        await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE"))
+        await w.controller.drain()
+        assert w.jobs == []
+        w.storage.open_writer = real  # type: ignore[method-assign]
+        await w.controller.sweep()
+        await w.controller.drain()
+        assert w.jobs == [UUID]
 
     run(tmp_path, scenario)

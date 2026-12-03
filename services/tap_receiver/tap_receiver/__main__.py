@@ -56,6 +56,7 @@ async def main() -> None:
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+    await tap.recover(Path(environ.get("DATA_DIR", "/data/calls")))  # before any new tap
     await tap.serve(None, PORT, ssl_context)
     logging.getLogger(__name__).info("listening on %d", PORT)
     await stop.wait()
