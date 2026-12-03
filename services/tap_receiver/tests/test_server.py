@@ -336,3 +336,47 @@ def test_hung_live_pipeline_leaves_wav_complete(storage: FakeStorage) -> None:
         assert analyzer.active == 0
 
     run(storage, scenario, analyzer=start)
+
+
+def test_pause_events_and_unknown_messages(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+            await ws.send('{"type":"event","event":"pause","ts_ms":20}')
+            await ws.send('{"type":"later","x":1}')
+            await ws.send('{"type":"event","event":"resume","ts_ms":1020}')
+            await ws.send(frame(1, ts=1020))
+            await ws.send('{"type":"stop","reason":"hangup"}')
+            await until(lambda: done(storage))
+        assert stats(storage)["frames_missing"] == 0
+        assert frames_in_wav(storage) == 52
+
+    run(storage, scenario)
+
+
+def test_shutdown_saves_audio_before_waiting_for_peers(storage: FakeStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+            await asyncio.sleep(0.1)
+            assert tap._server
+            released = asyncio.Event()
+            real = tap._server.wait_closed
+
+            async def slow_peer() -> None:
+                await released.wait()
+                await real()
+
+            tap._server.wait_closed = slow_peer  # type: ignore[method-assign]
+            closing = asyncio.create_task(tap.close())
+            try:
+                async with asyncio.timeout(2):
+                    await until(lambda: done(storage))
+                assert not closing.done()
+            finally:
+                released.set()
+            await closing
+
+    run(storage, scenario, resume_grace=60)

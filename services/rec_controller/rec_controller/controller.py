@@ -22,7 +22,8 @@ _SOURCE = re.compile(r"softphone|scenario:(?=.{1,64}$)[a-z0-9]+(-[a-z0-9]+)*")  
 # No space, quote or backslash: FreeSWITCH splits API arguments on them (switch_utils.c
 # cleanup_separated_string).
 _UNSAFE = re.compile(r"[^A-Za-z0-9._+@:~%!*()-]")
-MAX_VALUE = 128
+MAX_VALUE = 128  # in the command
+MAX_RECORDED = 256  # in metadata.json and events
 MAX_TRACKED = 1000  # entries whose hangup was missed are evicted oldest first
 JOB_ATTEMPTS = 5
 
@@ -60,9 +61,13 @@ def _time(event: dict[str, Any], header: str) -> datetime | None:
         return None
 
 
-def _clean(event: dict[str, Any], header: str) -> str:
+def _text(event: dict[str, Any], header: str) -> str:
     value = event.get(header)
-    return _UNSAFE.sub("", value)[:MAX_VALUE] if isinstance(value, str) else ""
+    return value[:MAX_RECORDED] if isinstance(value, str) else ""
+
+
+def _argument(value: str) -> str:
+    return _UNSAFE.sub("", value)[:MAX_VALUE]
 
 
 def parse_leg(event: dict[str, Any]) -> Leg | None:
@@ -82,9 +87,9 @@ def parse_leg(event: dict[str, Any]) -> Leg | None:
     return Leg(
         uuid.lower(),
         source,
-        _clean(event, "Caller-Caller-ID-Number"),
-        _clean(event, "Caller-Destination-Number"),
-        _clean(event, "variable_sip_call_id"),
+        _text(event, "Caller-Caller-ID-Number"),
+        _text(event, "Caller-Destination-Number"),
+        _text(event, "variable_sip_call_id"),
         started,
         _time(event, "Caller-Channel-Hangup-Time"),
     )
@@ -181,14 +186,12 @@ class Controller:
             return
         self._remember(self._answered, leg.uuid, None)
         started = leg.started_at.isoformat()
-        options = {
-            "rate": 16000,
-            "mix": "stereo",
+        options = {  # only metadata: the module rejects unknown option fields
             "metadata": {
                 "call_source": leg.source,
-                "caller": leg.caller,
-                "callee": leg.callee,
-                "sip_call_id": leg.sip_call_id,
+                "caller": _argument(leg.caller),
+                "callee": _argument(leg.callee),
+                "sip_call_id": _argument(leg.sip_call_id),
                 "call_started_at": started,
             },
         }

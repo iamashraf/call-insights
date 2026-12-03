@@ -154,10 +154,15 @@ class LiveCall:
 
     async def _run(self) -> None:
         workers = [asyncio.create_task(self._segment()), asyncio.create_task(self._analyze())]
+        closing = asyncio.create_task(self._closing.wait())
         try:
-            await self._closing.wait()
-            await asyncio.wait(workers, timeout=self._deps.drain_timeout)
+            # a worker only ends before close() by failing: stop at once and free the live slot
+            await asyncio.wait([closing, *workers], return_when=asyncio.FIRST_COMPLETED)
+            if closing.done():
+                await asyncio.wait(workers, timeout=self._deps.drain_timeout)
+            self._closing.set()
         finally:
+            closing.cancel()
             for worker in workers:
                 worker.cancel()
             for result in await asyncio.gather(*workers, return_exceptions=True):

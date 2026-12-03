@@ -15,7 +15,15 @@ from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 from websockets.typing import Subprotocol
 
-from tap_receiver.protocol import SUBPROTOCOL, ProtocolError, Start, Stop, parse_frame, parse_text
+from tap_receiver.protocol import (
+    SUBPROTOCOL,
+    ProtocolError,
+    Start,
+    Stop,
+    TapEvent,
+    parse_frame,
+    parse_text,
+)
 from tap_receiver.session import CallSession, Storage
 
 log = logging.getLogger(__name__)
@@ -87,7 +95,12 @@ class TapServer:
     async def close(self) -> None:
         if self._server:
             self._server.close()
+        self._finalize_all()  # first: a slow peer must not use up the container's stop grace
+        if self._server:
             await self._server.wait_closed()
+        self._finalize_all()  # a start that was already in flight
+
+    def _finalize_all(self) -> None:
         for uuid in list(self._taps):
             self._finalize(uuid, complete=False)
 
@@ -196,6 +209,10 @@ class TapServer:
                 raise ProtocolError("second start")
             if isinstance(parsed, Stop):
                 self._finalize(uuid, complete=True)
+            elif isinstance(parsed, TapEvent) and parsed.event == "pause":
+                tap.session.pause(parsed.ts_ms)
+            elif isinstance(parsed, TapEvent) and parsed.event == "resume":
+                tap.session.resume(parsed.ts_ms)
 
     def _finalize(self, uuid: str, complete: bool) -> None:
         tap = self._taps.pop(uuid, None)

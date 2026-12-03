@@ -123,3 +123,39 @@ def test_corrupt_previous_wav_does_not_stop_the_tap(storage: FakeStorage) -> Non
     s.finalize(complete=True)
     assert read_wav(storage)[0] == 6 * 320
     assert stats(storage)["frames_missing"] == 5
+
+
+@pytest.mark.parametrize("seq_after", [1, 51])  # seq may or may not advance while paused
+def test_paused_span_is_silence_not_loss(storage: FakeStorage, seq_after: int) -> None:
+    s = CallSession(storage, PREFIX)
+    feed(s, 0, ts=0)
+    s.pause(20)
+    s.resume(1020)
+    feed(s, seq_after, ts=1020)
+    s.finalize(complete=True)
+    n, pcm = read_wav(storage)
+    assert n == 1040 * 16
+    assert pcm[1280 : 1020 * 64] == bytes(1020 * 64 - 1280)
+    assert (stats(storage)["frames_missing"], stats(storage)["gaps"]) == (0, [])
+
+
+def test_loss_next_to_a_pause_is_still_counted(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    feed(s, 0, ts=0)
+    s.pause(60)
+    s.resume(1060)
+    feed(s, 53, ts=1060)  # seq advanced over 50 paused frames, and 2 more were lost
+    s.finalize(complete=True)
+    assert stats(storage)["frames_missing"] == 2
+
+
+def test_frames_in_flight_before_a_pause_and_a_missed_resume(storage: FakeStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    s.pause(40)
+    feed(s, 0, ts=0)  # captured before the pause, arrives after it
+    feed(s, 1, ts=20)
+    feed(s, 2, ts=540)  # no resume seen
+    feed(s, 4, ts=580)  # the pause is over: this hole is loss
+    s.finalize(complete=True)
+    assert stats(storage)["frames_missing"] == 1
+    assert read_wav(storage)[0] == 600 * 16

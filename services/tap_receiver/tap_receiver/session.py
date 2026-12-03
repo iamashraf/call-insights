@@ -48,6 +48,7 @@ class CallSession:
         self.next_seq = 0
         self.closed = False
         self._first_may_jump = False
+        self._pause: tuple[int, int | None] | None = None  # (from, to) in ts_ms, until audio passes it
         previous = storage.path(self._wav_key)
         has_previous = resumed and previous.is_file()
         self._file = storage.open_writer(self._wav_key)
@@ -95,18 +96,40 @@ class CallSession:
         if len(self.gaps) < MAX_GAPS_LISTED:
             self.gaps.append({"at_ms": self.pos // SAMPLES_PER_MS, "len_ms": len_ms})
 
+    def pause(self, ts_ms: int) -> None:
+        self._pause = (self._pause[0] if self._pause else ts_ms, None)
+
+    def resume(self, ts_ms: int) -> None:
+        if self._pause:
+            self._pause = (self._pause[0], max(ts_ms, self._pause[0]))
+
+    def _paused_frames(self, ts_ms: int) -> int | None:
+        """Frames' worth of pause that lies before this frame; None if no pause does."""
+        if not self._pause:
+            return None
+        start, end = self._pause
+        # frames captured before the pause can still arrive after the event
+        if ts_ms < (start + PAUSE_FILL_MS if end is None else max(end - FRAME_MS, start)):
+            return None
+        self._pause = None
+        return ((ts_ms if end is None else end) - start + FRAME_MS - 1) // FRAME_MS
+
     def write(self, frame: Frame) -> None:
         if self.closed or frame.seq < self.next_seq:
             return
         hole = frame.seq - self.next_seq
         pos_ms = self.pos // SAMPLES_PER_MS
-        behind = frame.ts_ms - pos_ms  # also covers pause, where no frames are sent
-        fill_ms = max(hole * FRAME_MS, behind // FRAME_MS * FRAME_MS if behind >= PAUSE_FILL_MS else 0)
+        behind = frame.ts_ms - pos_ms
+        paused = self._paused_frames(frame.ts_ms)
+        # paused time is silence, not loss, whether or not seq advanced over it
+        lost = hole if paused is None else max(hole - paused, 0)
+        jitter = 0 if paused is not None else PAUSE_FILL_MS
+        fill_ms = max(lost * FRAME_MS, behind // FRAME_MS * FRAME_MS if behind >= jitter else 0)
         limit = MAX_CALL_MS if self._first_may_jump else MAX_GAP_MS
         if fill_ms > limit or pos_ms + fill_ms >= MAX_CALL_MS:
             raise ProtocolError("gap or call too long")
         self._first_may_jump = False
-        self._lost(hole * FRAME_MS, hole)
+        self._lost(lost * FRAME_MS, lost)
         self._silence(fill_ms * SAMPLES_PER_MS)
         offset = self.pos
         self._wav.writeframesraw(frame.pcm)

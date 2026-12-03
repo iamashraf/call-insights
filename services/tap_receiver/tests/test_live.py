@@ -291,3 +291,22 @@ def test_slow_model_load_does_not_stall_the_loop() -> None:
         await call.wait()
 
     asyncio.run(main())
+
+
+def test_a_dead_stage_frees_the_live_slot_at_once() -> None:
+    async def main() -> None:
+        f = Fakes()
+
+        def broken() -> FakeSegmenter:
+            raise ImportError("no vad model")
+
+        f.segmenter = broken  # type: ignore[method-assign]
+        analyzer = f.analyzer(drain_timeout=60)
+        call = start(analyzer)
+        async with asyncio.timeout(5):
+            await call.wait()
+        assert analyzer.active == 0
+        call.feed(0, CALLER)
+        call.close()
+
+    asyncio.run(main())

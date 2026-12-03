@@ -132,8 +132,6 @@ def test_answer_starts_tap_and_posts_call_started(tmp_path: Path) -> None:
             "wss://tap-receiver:9300/tap",
         )
         assert json.loads(options) == {
-            "rate": 16000,
-            "mix": "stereo",
             "metadata": {
                 "call_source": "softphone",
                 "caller": "1001",
@@ -362,3 +360,19 @@ def test_tap_events_and_failed_jobs_are_logged_without_bodies(
     assert "audio_tap::connect_failed" in caplog.text
     assert "audio_tap start failed" in caplog.text
     assert "sensitive" not in caplog.text
+
+
+def test_records_keep_raw_values_while_the_command_is_sanitized(tmp_path: Path) -> None:
+    raw = "a=b/c?d <e>@host"
+
+    async def scenario(w: World) -> None:
+        w.record()
+        over = {"variable_sip_call_id": raw, "Caller-Caller-ID-Number": "+44 20"}
+        await w.controller.handle(event("CHANNEL_ANSWER", **over))
+        await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE", **over))
+        await w.controller.drain()
+        assert json.loads(w.commands[0].split(" ")[5])["metadata"]["sip_call_id"] == "abcde@host"
+        assert (w.metadata()["sip_call_id"], w.metadata()["caller"]) == (raw, "+44 20")
+        assert w.events[0][1]["caller"] == "+44 20"
+
+    run(tmp_path, scenario)

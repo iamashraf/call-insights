@@ -1,4 +1,3 @@
-import json
 from datetime import UTC, datetime
 
 import pytest
@@ -85,12 +84,41 @@ def test_bad_start_rejected(over: dict[str, object]) -> None:
         parse_text(start_msg(**over))
 
 
-@pytest.mark.parametrize("text", ["", "[]", "{", '{"type":"nope"}', "[" * 20000, '{"type":["start"]}'])
+@pytest.mark.parametrize("text", ["", "[]", "{", "{}", "[" * 20000, '{"type":["start"]}'])
 def test_bad_text_rejected(text: str) -> None:
     with pytest.raises(ProtocolError):
         parse_text(text)
 
 
-def test_event_and_stop() -> None:
-    assert parse_text(json.dumps({"type": "event", "event": "pause", "ts_ms": 5})) == TapEvent("pause")
-    assert parse_text('{"type":"stop","reason":"hangup","frames_sent":1,"frames_dropped":0}') == Stop()
+def test_event_and_stop_examples_from_protocol_doc() -> None:
+    assert parse_text('{"type":"event","event":"pause","ts_ms":5120}') == TapEvent("pause", 5120)
+    assert parse_text('{"type":"event","event":"resume","ts_ms":6120}') == TapEvent("resume", 6120)
+    dtmf = '{"type":"event","event":"dtmf","ts_ms":7300,"digit":"5","duration_ms":160}'
+    assert parse_text(dtmf) == TapEvent("dtmf", 7300)
+    assert parse_text('{"type":"stop","reason":"hangup","frames_sent":1500,"frames_dropped":0}') == Stop()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"type":"nope"}', '{"type":"event","event":"later","ts_ms":1}', '{"type":"event","event":["x"]}'],
+)
+def test_unknown_types_and_events_are_ignored(text: str) -> None:
+    assert parse_text(text) is None
+
+
+@pytest.mark.parametrize("ts", ["null", "-1", "1.5", '"5"', "true"])
+def test_pause_needs_a_valid_ts(ts: str) -> None:
+    with pytest.raises(ProtocolError):
+        parse_text(f'{{"type":"event","event":"pause","ts_ms":{ts}}}')
+
+
+def test_unknown_members_are_ignored() -> None:
+    fmt = {
+        "encoding": "L16",
+        "rate": 16000,
+        "channels": 2,
+        "layout": ["caller", "agent"],
+        "frame_ms": 20,
+        "later": 1,
+    }
+    assert isinstance(parse_text(start_msg(format=fmt, later=True)), Start)

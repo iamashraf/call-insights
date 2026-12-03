@@ -36,6 +36,7 @@ class Start:
 @dataclass(frozen=True)
 class TapEvent:
     event: str
+    ts_ms: int
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,8 @@ def _time(value: object) -> datetime | None:
         return None
 
 
-def parse_text(text: str) -> Start | TapEvent | Stop:
+def parse_text(text: str) -> Start | TapEvent | Stop | None:
+    """None for unknown types and events, which receivers ignore (PROTOCOL.md, "Client text messages")."""
     try:
         msg = json.loads(text)
     except (ValueError, RecursionError) as e:
@@ -73,13 +75,23 @@ def parse_text(text: str) -> Start | TapEvent | Stop:
     if kind == "stop":
         return Stop()
     if kind == "event":
-        event = msg.get("event")
-        if not isinstance(event, str) or event not in _EVENTS:
-            raise ProtocolError("unknown event")
-        return TapEvent(event)
-    if kind != "start":
-        raise ProtocolError("unknown type")
-    return _parse_start(msg)
+        return _parse_event(msg)
+    if kind == "start":
+        return _parse_start(msg)
+    if not isinstance(kind, str):
+        raise ProtocolError("no type")
+    return None
+
+
+def _parse_event(msg: dict[str, object]) -> TapEvent | None:
+    event, ts_ms = msg.get("event"), msg.get("ts_ms")
+    if not isinstance(event, str) or event not in _EVENTS:
+        return None
+    if type(ts_ms) is not int or not 0 <= ts_ms < 2**63:
+        if event in ("pause", "resume"):  # the timeline depends on it
+            raise ProtocolError("bad ts_ms")
+        ts_ms = 0
+    return TapEvent(event, ts_ms)
 
 
 def _parse_start(msg: dict[str, object]) -> Start:
@@ -91,7 +103,8 @@ def _parse_start(msg: dict[str, object]) -> Start:
         raise ProtocolError("unsupported tap name")
     if not isinstance(uuid, str) or not UUID_RE.fullmatch(uuid):
         raise ProtocolError("bad call_uuid")
-    if msg.get("format") != _FORMAT:
+    fmt = msg.get("format")  # unknown members are ignored
+    if not isinstance(fmt, dict) or any(fmt.get(key) != value for key, value in _FORMAT.items()):
         raise ProtocolError("unsupported format")
     if not isinstance(resumed, bool):
         raise ProtocolError("bad resumed")
