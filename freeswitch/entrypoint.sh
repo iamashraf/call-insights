@@ -24,7 +24,7 @@ cat "$SECRETS_DIR/ca.crt" > "$RUN_DIR/tls/cafile.pem"
 chmod 2770 "$RECORDINGS_DIR"
 umask 007
 
-exec "$FREESWITCH" -nonat -nort -nf -c \
+exec "$FREESWITCH" -nonat -nort -np -nf -c \
   -conf /etc/freeswitch -mod /usr/local/freeswitch/mod -sounds /sounds \
   -log "$RUN_DIR/log" -db "$RUN_DIR/db" -run "$RUN_DIR" -storage "$RUN_DIR/storage" \
   -cache "$RUN_DIR/cache" -certs "$RUN_DIR/tls" -temp /tmp -recordings "$RECORDINGS_DIR"

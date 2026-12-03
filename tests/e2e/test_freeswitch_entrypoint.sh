@@ -21,7 +21,7 @@ check "cafile.pem is the CA" "[ \"\$(cat $RUN_DIR/tls/cafile.pem)\" = CA ]"
 check "agent.pem is private" "[ \"\$(stat -c %a $RUN_DIR/tls/agent.pem)\" = 600 ]"
 check "recordings dir is group rw + setgid" "[ \"\$(stat -c %a $RECORDINGS_DIR)\" = 2770 ]"
 check "runs with the container paths" "grep -q -- '-conf /etc/freeswitch' $t/args && grep -q -- '-recordings $RECORDINGS_DIR' $t/args && grep -q -- '-log $RUN_DIR/log' $t/args"
-check "no realtime or nat probing" "grep -q -- '-nonat' $t/args && grep -q -- '-nort' $t/args"
+check "no realtime, nat probing or priority change" "grep -q -- '-nonat' $t/args && grep -q -- '-nort' $t/args && grep -q -- '-np' $t/args"
 
 rm -f "$t/args"
 check "refuses bad HOST_LAN_IP" "! HOST_LAN_IP='1.2.3.4\"/><x' sh $here/freeswitch/entrypoint.sh"

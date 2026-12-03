@@ -35,7 +35,6 @@
         <param name="auth-calls" value="false"/>
         <param name="disable-register" value="true"/>
         <param name="manage-presence" value="false"/>
-        <param name="rtp-timeout-sec" value="300"/>
         <param name="user-agent-string" value="call-insights"/>
       </settings>
     </profile>
@@ -61,7 +60,6 @@
         <param name="auth-calls" value="false"/>
         <param name="disable-register" value="true"/>
         <param name="manage-presence" value="false"/>
-        <param name="rtp-timeout-sec" value="300"/>
         <param name="user-agent-string" value="call-insights"/>
       </settings>
     </profile>
