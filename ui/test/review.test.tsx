@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
-import caddyfile from "../Caddyfile?raw";
+import nginxConf from "../nginx.conf?raw";
 import { App } from "../src/App";
 import { call, detail, fakeApi, FakeSocket, UUID, type Request } from "./fakes";
 
@@ -140,19 +140,20 @@ describe("logout", () => {
   });
 });
 
-describe("Caddyfile (static check; Caddy itself is not run here)", () => {
+describe("nginx.conf (static check; behaviour is tested in tests/e2e/test_ui_proxy.sh)", () => {
   it("sets the security headers on error responses too", () => {
-    const errors = caddyfile.slice(caddyfile.indexOf("handle_errors"));
-    expect(errors).toMatch(/^handle_errors \{\s+import security_headers/);
-    expect(errors).toContain('respond "{err.status_code} {err.status_text}" {err.status_code}');
-    const snippet = /\(security_headers\) \{[\s\S]*?\n\}/.exec(caddyfile)?.[0] ?? "";
-    for (const header of [
-      "Strict-Transport-Security",
-      "Content-Security-Policy",
-      "X-Content-Type-Options",
-      "X-Frame-Options",
-      "Referrer-Policy",
-    ])
-      expect(snippet).toContain(header);
+    const block = (name: string) => /\{[\s\S]*?\n {8}\}/.exec(nginxConf.slice(nginxConf.indexOf(name)))?.[0] ?? "";
+    expect(nginxConf).toMatch(/error_page [\d ]*\b502\b[\d ]* \/_error;/);
+    const errors = block("location = /_error");
+    expect(errors).toContain("Cache-Control no-store always");
+    for (const location of [block("location / "), errors])
+      for (const header of [
+        "Strict-Transport-Security",
+        "Content-Security-Policy",
+        "X-Content-Type-Options",
+        "X-Frame-Options",
+        "Referrer-Policy",
+      ])
+        expect(location).toMatch(new RegExp(`add_header ${header} .* always;`));
   });
 });

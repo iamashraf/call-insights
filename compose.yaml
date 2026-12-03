@@ -223,16 +223,13 @@ services:
       - {source: call_insights_tls_key_scenario-runner, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_esl_password_scenario-runner, target: esl_password, uid: "10001", gid: "10001", mode: "0400"}
 
-  # Caddy serving the built UI and proxying /api to api:8000 (verifies the api cert).
+  # nginx serving the built UI and proxying /api to api:8000 (verifies the api cert).
   ui:
     <<: *hardening
-    build: {context: ., dockerfile: caddy/Containerfile}
+    build: {context: ., dockerfile: nginx/Containerfile}
     image: localhost/call-insights-ui
     networks: [internal]
     user: "10005:10005"
-    environment:
-      XDG_DATA_HOME: /tmp/caddy
-      XDG_CONFIG_HOME: /tmp/caddy
     ports: ["8443:8443/tcp"]
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10005", gid: "10005", mode: "0400"}
