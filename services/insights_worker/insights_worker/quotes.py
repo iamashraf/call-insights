@@ -7,24 +7,32 @@ from insights.redact import redact
 from insights.schemas import MAX_TURN_ID, MAX_WORDS, QuoteCheck
 
 _CURLY = str.maketrans("‘’“”", "''\"\"")
-_TURN_ID = re.compile(r"t([0-9]{1,6})")
+_TURN_ID = re.compile(r"t(0|[1-9][0-9]{0,5})")  # only ids as we write them: "t01" names no turn
 
 
 def normalise(text: str) -> str:
     return " ".join(text.translate(_CURLY).casefold().split())
 
 
+def turn_index(turn_id: str, count: int) -> int | None:
+    """List position of a turn id such as "t3", or None when no turn of `count` has it."""
+    match = _TURN_ID.fullmatch(turn_id)
+    return int(match[1]) if match and int(match[1]) < count else None
+
+
 def _why(turn_id: str, words: str, texts: Sequence[str]) -> str | None:
     said = normalise(words)
     if not said:
         return "no quote given"
-    match = _TURN_ID.fullmatch(turn_id)
-    if not match or int(match[1]) >= len(texts):
+    index = turn_index(turn_id, len(texts))
+    if index is None:
         return "no turn has this id"
-    turn = normalise(texts[int(match[1])])
+    turn = normalise(texts[index])
     if len(said.split()) == 1 and said != turn:
         return "one word is only a quote when it is the whole turn"
-    return None if said in turn else "these words are not in that turn"
+    # Whole words only: "arged tw" is not a quote of "charged twice".
+    found = re.search(rf"(?<!\w){re.escape(said)}(?!\w)", turn)
+    return None if found else "these words are not in that turn"
 
 
 def check(turn_id: str, words: str, texts: Sequence[str]) -> QuoteCheck:

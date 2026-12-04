@@ -6,9 +6,9 @@ import pytest
 from insights import clients
 from insights.clients import ChatReply
 from insights.schemas import MAX_ERROR, MAX_TRACE_RECORDS, MAX_TRACE_TEXT, MAX_WORDS
-from insights_worker.steps import ModelQuote, Needed, run_step
+from insights_worker.steps import ModelQuote, Needed, _schema_error, run_step
 from insights_worker.trace import TraceLog
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 UUID = "0b0f2c9e-6a57-4f1e-9c55-1f0a6f0d9a11"
 TRANSCRIPT = [
@@ -248,3 +248,14 @@ def test_nested_parsed_dicts_keep_every_turn_and_redact_keys() -> None:
     parsed = log.records[0].parsed
     assert parsed is not None and parsed["turn_sentiment"] == scores
     assert parsed["by"] == {"[EMAIL]": 1}
+
+
+def test_schema_error_is_redacted_before_it_is_cut() -> None:
+    class Keyed(BaseModel):
+        d: dict[str, int]
+
+    key = "x" * (MAX_ERROR - 14) + "4111 1111 1111 1111"
+    with pytest.raises(ValidationError) as e:
+        Keyed.model_validate({"d": {key: "bad"}})
+    error = _schema_error(e.value)
+    assert "4111" not in error and "411" not in error[-20:] and len(error) <= MAX_ERROR

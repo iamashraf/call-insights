@@ -17,6 +17,7 @@ from insights.storage import UUID_RE, Storage
 from pydantic import BaseModel, ConfigDict
 
 from insights_worker import audio, pipeline, quality
+from insights_worker.trace import TraceLog
 
 log = logging.getLogger(__name__)
 FIRST_TONE_WAIT_S = 300.0  # jobs queued at start wait this long for the first model load
@@ -102,7 +103,7 @@ class Worker:
             prefix, meta, baseline = await self._load(uuid)
             # Its own task: a failing or slow measure never fails or holds up the analysis.
             measuring.add(asyncio.create_task(self._quality(uuid, prefix, baseline)))
-            result = await pipeline.analyze(meta, baseline)
+            result = await pipeline.analyze(meta, baseline, TraceLog(uuid))  # written in Task 9
             body = result.model_dump_json(indent=2).encode()
             await asyncio.to_thread(self.storage.put, f"{prefix}/insights.json", body)
         except Exception as exc:
@@ -120,7 +121,7 @@ class Worker:
                 "outcome": result.outcome,
                 "overall_sentiment": result.caller_sentiment.overall,
                 "dominant_tone": result.caller_tone.dominant,
-                "summary_short": _short(result.summary),
+                "summary_short": _short(result.summary or ""),
                 "storage_prefix": prefix,
             },
         )
