@@ -92,7 +92,9 @@ def add_public_routes(app: FastAPI, state: State) -> None:
 
     @api.get("/dashboard")
     async def overview() -> m.Dashboard:
-        return dashboard.build(store.ready_calls(), deps.scorecard_labels)
+        counted = dashboard.build(store.ready_calls(), deps.scorecard_labels)
+        # `calls` is every call, so unfinished and failed ones do not read as "no calls".
+        return counted.model_copy(update={"calls": store.count_calls()})
 
     @api.get("/calls")
     async def calls(

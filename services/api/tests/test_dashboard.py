@@ -77,11 +77,20 @@ def test_no_calls_gives_no_shares() -> None:
     assert d.sentiment_by_day == [] and all(b.rate is None for b in d.scorecard)
 
 
-def test_dashboard_route_needs_a_session_and_counts_ready_calls(env: Any) -> None:
+def test_a_scorecard_cell_without_evidence_still_counts() -> None:
+    cell = json.dumps({"identity_checked": {"answer": "yes"}})
+    bar = dashboard.build([row(1, scorecard=cell)], LABELS).scorecard[0]
+    assert (bar.passed, bar.unsupported) == (1, 0)
+
+
+def test_dashboard_route_needs_a_session_and_counts_every_call(env: Any) -> None:
     assert env.public.get("/api/dashboard").status_code == 401
     env.login()
-    env.start()
-    assert env.public.get("/api/dashboard").json()["calls"] == 0  # not ready yet
+    env.start()  # in progress
+    failed = env.UUID.replace("0b6f9a52", "ffffffff")
+    assert env.event("insights_failed", {"reason": "x"}, uuid=failed) == 204
+    body = env.public.get("/api/dashboard").json()
+    assert (body["calls"], body["not_categorised"], body["unknown_outcomes"]) == (2, 0, 0)
     assert env.put(analysis_version=2, reason_category="fraud", reason_evidence="quoted") == 204
     body = env.public.get("/api/dashboard").json()
-    assert body["calls"] == 1 and body["reasons"] == [{"key": "fraud", "count": 1, "unsupported": 0}]
+    assert body["calls"] == 2 and body["reasons"] == [{"key": "fraud", "count": 1, "unsupported": 0}]

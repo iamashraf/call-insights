@@ -97,6 +97,10 @@ class Store:
         with Session(self.engine) as s:
             return list(s.exec(query))
 
+    def count_calls(self) -> int:
+        with Session(self.engine) as s:
+            return s.exec(select(func.count()).select_from(Call)).one()
+
     def ready_calls(self) -> list[Call]:
         with Session(self.engine) as s:
             return list(s.exec(select(Call).where(Call.status == "ready")))

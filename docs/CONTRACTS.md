@@ -117,7 +117,7 @@ GET `/api/calls` query parameters, all optional and combined with AND. A bad val
 | `day` | `yyyy-mm-dd`, UTC day of `started_at` |
 | `scorecard_missed` | a scorecard item id; calls where its answer is `not_found` |
 
-GET `/api/dashboard` counts ready calls only:
+GET `/api/dashboard`: `calls` counts every call, whatever its status. Every other field counts ready calls only:
 
 ```
 {calls, needs_review, resolved_share, outcomes_known, average_sentiment, sentiment_calls,

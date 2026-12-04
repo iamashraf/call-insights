@@ -227,7 +227,7 @@ class ScoreBar(BaseModel):
 
 
 class Dashboard(BaseModel):
-    """Over ready calls. A share or average is None when nothing counts towards it."""
+    """`calls` is every call, the rest ready calls. A share or average with nothing to count is None."""
 
     calls: int
     needs_review: int

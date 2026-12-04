@@ -39,7 +39,7 @@ def build(rows: list[Call], labels: dict[str, str]) -> m.Dashboard:
                 label=label,
                 passed=passed,
                 missed=missed,
-                unsupported=sum(c["answer"] == "yes" and c["evidence"] == "unsupported" for c in cells),
+                unsupported=sum(c["answer"] == "yes" and c.get("evidence") == "unsupported" for c in cells),
                 rate=passed / (passed + missed) if passed + missed else None,
             )
         )
