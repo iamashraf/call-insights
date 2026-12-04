@@ -55,7 +55,9 @@ const insights = z.object({
 });
 
 // FreeSWITCH rtp_audio_in_* stats of one leg; null when unavailable.
-const rtpStats = nullable(z.record(z.string(), z.number()));
+const rtpStats = nullable(
+  z.object({ stats: z.record(z.string(), z.number()), answered_s: z.number(), flaws_verified: z.boolean() }),
+);
 const channelQuality = z.object({
   speech_s: z.number(),
   speech_level_dbfs: nullable(z.number()),

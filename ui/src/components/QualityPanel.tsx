@@ -15,14 +15,16 @@ const FLAG_NOTE = new Map([
 
 const percent = (share: number) => `${String(Number((share * 100).toFixed(2)))}%`;
 
-const NETWORK: [string, string, (v: number) => string][] = [
-  ["Packets received", "in_media_packet_count", String],
-  ["Lost or late packets (FreeSWITCH flaws)", "in_flaw_total", String],
-  // FreeSWITCH prints this fraction with two decimals: 0.00 covers anything under 0.5%.
-  ["Packet loss", "in_jitter_loss_rate", (v) => (v === 0 ? "under 0.5%" : percent(v))],
-  ["Jitter variance, largest", "in_jitter_max_variance", (v) => `${String(v)} ms²`],
-  ["Mean packet interval", "in_mean_interval", (v) => `${String(v)} ms`],
-  ["FreeSWITCH MOS estimate", "in_mos", String],
+// Rows marked true can be FreeSWITCH's defaults (0 flaws, MOS 4.5) on a broken stream; they are
+// shown only when rec-controller verified them against the answered time.
+const NETWORK: [string, string, (v: number) => string, boolean][] = [
+  ["Packets received", "in_media_packet_count", String, false],
+  ["Lost or late packets (FreeSWITCH flaws)", "in_flaw_total", String, true],
+  // A burst-weighted figure, not lost / received, printed with two decimals: shown as reported.
+  ["FreeSWITCH loss estimate", "in_jitter_loss_rate", (v) => v.toFixed(2), true],
+  ["Jitter variance, largest", "in_jitter_max_variance", (v) => `${String(v)} ms²`, false],
+  ["Mean packet interval", "in_mean_interval", (v) => `${String(v)} ms`, false],
+  ["FreeSWITCH MOS estimate", "in_mos", String, true],
 ];
 
 type Measure = (c: ChannelQuality) => [number | null, (v: number) => string, string[]];
@@ -46,8 +48,9 @@ function audioCell(c: ChannelQuality | undefined, measure: Measure): string {
 const plural = (n: number, word: string) => `${String(n)} ${word}${n === 1 ? "" : "s"}`;
 
 export default function QualityPanel({ quality }: { quality: Quality | null }) {
-  const legs = [quality?.network.caller, quality?.network.agent].map((leg) => new Map(Object.entries(leg ?? {})));
+  const legs = [quality?.network.caller, quality?.network.agent];
   const audio = quality?.audio ?? null;
+  const noSignal = audio && [audio.caller, audio.agent].some((c) => c.flags.includes("no_signal"));
   return (
     <section className={styles.card} aria-labelledby="quality">
       <h2 id="quality">Call quality</h2>
@@ -61,12 +64,13 @@ export default function QualityPanel({ quality }: { quality: Quality | null }) {
           </tr>
         </thead>
         <tbody>
-          {NETWORK.map(([label, key, format]) => (
+          {NETWORK.map(([label, key, format, needsCheck]) => (
             <tr key={key}>
               <th scope="row">{label}</th>
               {legs.map((leg, i) => {
-                const value = leg.get(key);
-                return <td key={i}>{value === undefined ? UNAVAILABLE : format(value)}</td>;
+                const value = leg && new Map(Object.entries(leg.stats)).get(key);
+                if (value === undefined || value === null) return <td key={i}>{UNAVAILABLE}</td>;
+                return <td key={i}>{needsCheck && !leg?.flaws_verified ? "unverified" : format(value)}</td>;
               })}
             </tr>
           ))}
@@ -94,16 +98,22 @@ export default function QualityPanel({ quality }: { quality: Quality | null }) {
               ))}
             </tbody>
           </table>
-          <p>
-            {audio.long_silences.length
-              ? `${plural(audio.long_silences.length, "long silence")} (5 s or more), ${String(audio.long_silence_s)} s in all: at ${audio.long_silences.map((s) => clock(s.t)).join(", ")}`
-              : "No long silences (5 s or more)."}
-          </p>
-          <p>
-            {audio.talk_over_count
-              ? `${plural(audio.talk_over_count, "talk-over")} (1 s or more), ${String(audio.talk_over_s)} s in all.`
-              : "No talk-over (1 s or more)."}
-          </p>
+          {noSignal ? (
+            <p>Long silence and talk-over are unavailable: a channel has no signal.</p>
+          ) : (
+            <>
+              <p>
+                {audio.long_silences.length
+                  ? `${plural(audio.long_silences.length, "long silence")} (5 s or more), ${String(audio.long_silence_s)} s in all: at ${audio.long_silences.map((s) => clock(s.t)).join(", ")}`
+                  : "No long silences (5 s or more)."}
+              </p>
+              <p>
+                {audio.talk_over_count
+                  ? `${plural(audio.talk_over_count, "talk-over")} (1 s or more), ${String(audio.talk_over_s)} s in all.`
+                  : "No talk-over (1 s or more)."}
+              </p>
+            </>
+          )}
         </>
       ) : (
         <p>Audio measures are unavailable for this call.</p>

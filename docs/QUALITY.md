@@ -22,13 +22,22 @@ All 18 variables are stored. The panel shows these six as FreeSWITCH reports the
 | --- | --- | --- |
 | Packets received | `in_media_packet_count` | RTP media packets |
 | Lost or late packets | `in_flaw_total` | sequence gaps, packets flushed to catch up, read timeouts, plus a penalty for each run of consecutive flaws |
-| Packet loss | `in_jitter_loss_rate` | lost / received, printed with two decimals (nearest 1%; 0 shows as "under 0.5%"), recomputed every 5 s, so the last seconds may be left out |
+| FreeSWITCH loss estimate | `in_jitter_loss_rate` | not lost / received. `burstr_calculate` divides a burst-weighted sum (each loss run's packet count times the run's position in a streak) by packets received. Printed with two decimals and recomputed every 5 s. Shown as reported; 0.00 makes no claim of no loss |
 | Jitter variance, largest | `in_jitter_max_variance` | largest value of the running variance of packet arrival intervals, ms² |
 | Mean packet interval | `in_mean_interval` | ms; about 20 for 20 ms packets |
 | FreeSWITCH MOS estimate | `in_mos` | `1 + 0.035R + 0.000007R(R-60)(100-R)`, where R is the percent of packets without a flaw. FreeSWITCH's own formula, not the ITU-T E-model |
 
+### Unverified flaws, loss and MOS
+
+A broken stream can read "0 flaws, MOS 4.5" (v1.11.4 `switch_rtp.c`):
+- `do_mos` resets flaws to 0 when they exceed the packets it counted.
+- R, MOS and the loss estimate keep their defaults (100, 4.5, 0) until `check_jitter` runs. It skips the first 10 packets, and pauses and DTMF reset it.
+
+rec-controller writes `flaws_verified` with each leg. When flaws are 0 and the quality percentage is 100, it requires `in_media_packet_count × in_mean_interval` to cover at least 90% of the leg's answered time. If the check fails, or a value is missing, the panel shows "unverified" for flaws, loss estimate and MOS. Hold or silence suppression lowers the packet count, so such calls read "unverified" too.
+
 A leg's stats are unavailable when:
-- it received no media (`in_media_packet_count` is 0 or absent). R and MOS then keep their defaults of 100 and 4.5, so they would read as perfect.
+- the leg was never answered. It writes no file, so an unanswered call gets no call folder.
+- it received no media (`in_media_packet_count` is 0 or absent).
 - the call has no agent leg. Scenario calls are answered by FreeSWITCH itself.
 - rec-controller restarted during the call. The agent leg's call folder is then unknown.
 
@@ -56,7 +65,7 @@ A channel whose samples are all zero gets the flag `no_signal`, and all its meas
 | Long silence | neither channel has speech for 5 s or more. Start times of the first 50 are listed |
 | Talk-over | both channels have speech for 1 s or more. Shorter overlaps are backchannels ("mhm") |
 
-Pauses shorter than 0.3 s inside speech do not end it.
+Pauses shorter than 0.3 s inside speech do not end it. When either channel has no signal, both measures read "unavailable": silence on a dead channel says nothing about the call.
 
 The thresholds are starting points taken from the references above, not values tuned on calls from this system. They are constants at the top of `services/insights_worker/insights_worker/quality.py`. The UI's flag labels repeat them.
 
