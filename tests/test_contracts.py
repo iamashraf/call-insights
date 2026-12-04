@@ -9,14 +9,17 @@ import json
 import struct
 import uuid
 import wave
+import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
+import yaml
 from api import models as api_models
 from api.app import Deps, create_apps
 from api.scenario_client import runner
@@ -38,7 +41,10 @@ from tap_receiver.live import LiveAnalyzer
 from tap_receiver.protocol import Start, parse_frame, parse_text
 from tap_receiver.session import CallSession
 
-SCENARIOS = Path(__file__).parents[1] / "scenarios"
+ROOT = Path(__file__).parents[1]
+SCENARIOS = ROOT / "scenarios"
+FREESWITCH_XML = ROOT / "freeswitch/conf/freeswitch.xml"
+AUDIO_TAP_CONF = ROOT / "freeswitch/conf/autoload_configs/audio_tap.conf.xml"
 ORIGIN = "https://localhost:8443"
 UUID = "6f1c2b3a-1111-4222-8333-944455556666"
 # Answered just before midnight UTC, tapped just after: every service must pick the same call folder.
@@ -376,3 +382,68 @@ def test_api_understands_the_scenario_runner(monkeypatch: pytest.MonkeyPatch) ->
             return await run("billing-dispute")
 
     assert asyncio.run(main()) == call_uuid
+
+
+def audio_tap_params() -> dict[str, str]:
+    root = ET.parse(AUDIO_TAP_CONF).getroot()  # noqa: S314
+    return {p.attrib["name"]: p.attrib["value"] for p in root.iter("param")}
+
+
+def test_audio_tap_config_uses_the_pinned_module_params() -> None:
+    params = audio_tap_params()
+    assert set(params) == {
+        "default-url",
+        "allow-insecure",
+        "tls-verify",
+        "ssl-cacert-file",
+        "ssl-cert-path",
+        "ssl-key-path",
+        "auth-bearer-file",
+        "connect-timeout-ms",
+        "ping-interval-s",
+        "ping-timeout-s",
+        "buffer-seconds",
+        "reconnect-min-ms",
+        "reconnect-max-ms",
+        "max-taps",
+        "max-message-bytes",
+    }
+    assert params["auth-bearer-file"] == "/run/secrets/audio_tap_token"
+    assert "audio_tap_token" not in FREESWITCH_XML.read_text()  # no global variable holds it
+
+
+def test_bearer_goes_to_the_url_rec_controller_starts() -> None:
+    """The module sends the config bearer only to default-url's scheme, host and port."""
+    default = urlsplit(audio_tap_params()["default-url"])
+    tap_url = urlsplit(yaml.safe_load((ROOT / "compose.yaml").read_text())["x-tap-url"])
+    expected = ("wss", "tap-receiver", 9300)
+    assert (default.scheme, default.hostname, default.port) == expected
+    assert (tap_url.scheme, tap_url.hostname, tap_url.port) == expected
+
+
+def test_start_options_fit_the_module_limit(tmp_path: Path) -> None:
+    """Strict JSON, one object, at most 16384 bytes, with the longest values rec-controller sends."""
+    commands: list[str] = []
+
+    async def send(command: str) -> None:
+        commands.append(command)
+
+    async def main() -> None:
+        controller, client = Stack(tmp_path).controller(send)
+        async with client:
+            event = esl_event(
+                "CHANNEL_ANSWER",
+                "9" * 256,
+                **{
+                    "Caller-Destination-Number": "9" * 256,
+                    "variable_sip_call_id": "a" * 256,
+                    "variable_call_source": "scenario:" + "a" * 64,
+                },
+            )
+            await controller.handle(event)
+            await controller.drain()
+
+    asyncio.run(main())
+    options = commands[0].split(" ", 5)[5]
+    assert len(options.encode()) <= 16384
+    assert set(json.loads(options)) == {"metadata"}
