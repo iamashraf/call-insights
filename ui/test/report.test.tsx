@@ -167,6 +167,19 @@ describe("call report", () => {
     expect(kinds.size).toBe(3);
   });
 
+  it("shows a failed list step as one failed row that opens its trace", async () => {
+    const failedLists = { next_steps: [], key_moments: [], failed_steps: ["next_steps", "key_moments"] };
+    const records = [record({ step: "next_steps", error: "reply was not JSON" })];
+    fakeApi({ ...SESSION, [ONE]: report({}, failedLists), [TRACE]: { trace: trace(records), failed_trace: null } });
+    open();
+    expect((await finding(/^Key moments/)).textContent).toMatch(/Step failed/);
+    const steps = await finding(/^Next steps/);
+    expect(steps.textContent).toMatch(/Step failed/);
+    await userEvent.click(steps);
+    const how = (await screen.findByRole("heading", { name: "How it decided" })).closest("section") as HTMLElement;
+    expect(within(how).getByText(/reply was not JSON/)).toBeTruthy();
+  });
+
   it("says quoted from the call, never verified", async () => {
     fakeApi({ ...SESSION, [ONE]: report(), [TRACE]: TRACED });
     open();

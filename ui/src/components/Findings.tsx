@@ -14,6 +14,11 @@ const EVIDENCE = new Map<Evidence, [string, string | undefined]>([
   ["failed", ["Step failed", styles.failed]],
 ]);
 
+// A failed list step leaves its list empty: one row stands for it. Separate objects, so each has its own pressed state.
+const failedRow = () => ({ evidence: "failed" as const, quotes: [] as Quote[] });
+const FAILED_STEPS = failedRow();
+const FAILED_MOMENTS = failedRow();
+
 type Props = {
   findings: FindingsData;
   selected: Quote[] | null;
@@ -39,6 +44,7 @@ export default function Findings({ findings, selected, onSelect }: Props) {
   };
   const { reason, outcome } = findings;
   const unknown = "Unknown";
+  const failed = new Set(findings.failed_steps);
   return (
     <section className={styles.card} aria-labelledby="findings">
       <h2 id="findings">Findings</h2>
@@ -47,9 +53,11 @@ export default function Findings({ findings, selected, onSelect }: Props) {
         {item("reason", "reason", "Reason", reason.category ? `${label(reason.category)}. ${reason.text}` : unknown, reason)}
         {item("outcome", "outcome", "Outcome", outcome.value ? label(outcome.value) : unknown, outcome)}
         {findings.next_steps.map((f, i) => item(`step-${String(i)}`, "next_steps", "Next step", f.text, f))}
+        {failed.has("next_steps") && item("steps-failed", "next_steps", "Next steps", unknown, FAILED_STEPS)}
         {findings.key_moments.map((f, i) =>
           item(`moment-${String(i)}`, "key_moments", "Key moment", `${clock(f.t)} ${f.type}: ${f.note}`, f),
         )}
+        {failed.has("key_moments") && item("moments-failed", "key_moments", "Key moments", unknown, FAILED_MOMENTS)}
         {findings.scorecard.map((f, i) =>
           item(`score-${String(i)}`, "scorecard", label(f.item), f.answer ? label(f.answer) : unknown, f),
         )}

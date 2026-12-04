@@ -233,9 +233,12 @@ form.card {
   border-radius: 4px;
   cursor: pointer;
 }
+/* Pressed differs from focus: a thick frame and bold text, as the dashboard's pressed buttons. */
 .finding[aria-pressed="true"] {
-  outline: 3px solid #1a1a1a;
-  outline-offset: 1px;
+  border-top: 2px solid #1a1a1a;
+  border-right: 2px solid #1a1a1a;
+  border-bottom: 2px solid #1a1a1a;
+  font-weight: 700;
 }
 .evidence {
   display: block;
