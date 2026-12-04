@@ -100,10 +100,43 @@ PUT `/internal/calls/{uuid}` body. api reads insights.json from storage.
 | `scorecard` | `{<id>: {answer, evidence}}` (max 20, id `[a-z_]{1,40}`) or null; `answer` is `yes`, `not_found`, `not_applicable` or null |
 | `trajectory` | `improved`, `worsened`, `flat` or null |
 
-The fields from `analysis_version` down are optional. The api validates them but does not store them yet.
+The fields from `analysis_version` down are optional. The api stores every one on each PUT, so an omitted field clears the earlier value.
 
 ## api public
-As spec B.6.7. `WS /api/live` sends the Event object above. `status`: `in_progress|processing|ready|failed`. List item: `{uuid,source,caller,callee,started_at,duration,status,outcome,overall_sentiment,dominant_tone,summary_short}`. Detail: `{call: <item>, insights: Insights|null, live_turns: [...], summary: str|null, quality: {network: {caller: LegRtp|null, agent: LegRtp|null}, audio: AudioQuality|null}}`; each part is null when its file is missing or invalid. CSRF: `GET /api/auth/session` returns `{csrf_token}`; send header `X-CSRF-Token`. Requests the UI makes by itself send `X-Auto-Request: 1`, which does not extend the session.
+As spec B.6.7. `WS /api/live` sends the Event object above. `status`: `in_progress|processing|ready|failed`. List item: `{uuid,source,caller,callee,started_at,duration,status,outcome,overall_sentiment,dominant_tone,summary_short,reason_category,needs_review,analysis_version}`; the last three are null until a result is stored. Detail: `{call: <item>, insights: Insights|null, live_turns: [...], summary: str|null, quality: {network: {caller: LegRtp|null, agent: LegRtp|null}, audio: AudioQuality|null}}`; each part is null when its file is missing or invalid. CSRF: `GET /api/auth/session` returns `{csrf_token}`; send header `X-CSRF-Token`. Requests the UI makes by itself send `X-Auto-Request: 1`, which does not extend the session.
+
+GET `/api/calls` query parameters, all optional and combined with AND. A bad value gets 422.
+
+| Parameter | Value |
+| --- | --- |
+| `limit` | 1 to 200, default 50, applied after the filters |
+| `source` | exact call source |
+| `needs_review` | `true` or `false`; calls with no review result match neither |
+| `reason` | a reason category |
+| `outcome` | `resolved`, `unresolved`, `escalated`, `abandoned` |
+| `day` | `yyyy-mm-dd`, UTC day of `started_at` |
+| `scorecard_missed` | a scorecard item id; calls where its answer is `not_found` |
+
+GET `/api/dashboard` counts ready calls only:
+
+```
+{calls, needs_review, resolved_share, outcomes_known, average_sentiment, sentiment_calls,
+ not_categorised, unknown_outcomes,
+ reasons: [{key, count, unsupported}], outcomes: [{key, count, unsupported}],
+ sentiment_by_day: [{day, average, calls}],
+ scorecard: [{item, label, passed, missed, unsupported, rate}]}
+```
+
+| Field | Rule |
+| --- | --- |
+| `resolved_share` | resolved / `outcomes_known` (calls with an outcome); null when 0 |
+| `average_sentiment`, `sentiment_by_day`, `reasons`, `scorecard` | `analysis_version` 2 only; the average is null when there are none |
+| `not_categorised` | `analysis_version` other than 2 |
+| `unknown_outcomes` | null outcome |
+| `reasons` | failed reason findings left out; biggest first, as in `outcomes` |
+| `scorecard` | every item, in scorecard order; `rate` is `passed / (passed + missed)` or null; `unsupported` yes answers are part of `passed` |
+
+GET `/api/calls/{uuid}/trace` returns `{trace: Trace|null, failed_trace: Trace|null}`, 404 for an unknown call. A file that is missing or invalid is null. `failed_trace` is set only when there is no `trace` or it started later.
 
 ## scenario-runner
 HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m scenario_runner render|run <id>`. YAML in `scenarios/` per spec B.6.8 plus `description`.

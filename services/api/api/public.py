@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import logging
 from collections.abc import Callable
+from datetime import datetime
 from typing import Annotated, Any
 
 import anyio
@@ -13,6 +14,7 @@ from fastapi.responses import FileResponse
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
+from api import dashboard
 from api import models as m
 from api.db import Call
 from api.deps import State
@@ -88,12 +90,19 @@ def add_public_routes(app: FastAPI, state: State) -> None:
             raise HTTPException(404, "no such call")
         return call
 
+    @api.get("/dashboard")
+    async def overview() -> m.Dashboard:
+        return dashboard.build(store.ready_calls(), deps.scorecard_labels)
+
     @api.get("/calls")
     async def calls(
+        where: Annotated[m.CallFilter, Depends()],
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
         source: Annotated[str | None, Query(max_length=200)] = None,
     ) -> list[m.CallItem]:
-        return [_item(c) for c in store.calls(limit, source)]
+        if where.scorecard_missed is not None and where.scorecard_missed not in deps.scorecard_labels:
+            raise HTTPException(422, "invalid request")
+        return [_item(c) for c in store.calls(limit, source, where)]
 
     def read(call: Call, name: str, parse: Callable[[bytes], dict[str, Any]]) -> dict[str, Any] | None:
         try:
@@ -126,6 +135,18 @@ def add_public_routes(app: FastAPI, state: State) -> None:
                 audio=read(call, "quality.json", deps.parse_quality),
             ),
         )
+
+    @api.get("/calls/{uuid}/trace")
+    async def trace(uuid: CallUuid) -> m.TraceResponse:
+        call = find(uuid)
+        done = read(call, "trace.json", deps.parse_trace)
+        failed = read(call, "trace-failed.json", deps.parse_trace)
+        if done and failed:
+            # A later successful run leaves trace-failed.json behind: only a newer failure counts.
+            started = datetime.fromisoformat
+            if started(failed["started_at"]) <= started(done["started_at"]):
+                failed = None
+        return m.TraceResponse(trace=done, failed_trace=failed)
 
     @api.get("/calls/{uuid}/audio")
     async def audio(uuid: CallUuid) -> FileResponse:

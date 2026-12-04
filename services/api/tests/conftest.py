@@ -4,7 +4,10 @@ from pathlib import Path
 
 import pytest
 from api.app import Deps, create_apps
+from api.db import Store
 from fastapi.testclient import TestClient
+from insights.analysis import SCORECARD
+from insights.schemas import Trace
 from insights.storage import LocalStorage, call_prefix
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -68,6 +71,8 @@ class Env:
                 parse_insights=json.loads,
                 parse_rtp=json.loads,
                 parse_quality=json.loads,
+                scorecard_labels={i.id: i.label for i in SCORECARD},
+                parse_trace=lambda raw: Trace.model_validate_json(raw).model_dump(mode="json"),
                 redact=lambda s: s.replace("4111111111111111", "[CARD]"),
                 run_scenario=run_scenario,
                 scenarios_dir=self.scenarios,
@@ -78,6 +83,8 @@ class Env:
                 clock=self.clock,
             )
         )
+        self.db_url = f"sqlite:///{tmp / 'api.db'}"
+        self.store = Store(self.db_url, call_prefix)  # a second handle, to read what the api wrote
         self.public = TestClient(self.public_app, base_url=ORIGIN)
         self.internal = TestClient(with_peer(self.internal_app), base_url="https://api:8200")
 

@@ -1,6 +1,6 @@
 """Shapes of everything that crosses a network boundary."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -190,6 +190,62 @@ class CallItem(BaseModel):
     overall_sentiment: float | None
     dominant_tone: str | None
     summary_short: str | None
+    reason_category: str | None
+    needs_review: bool | None
+    analysis_version: int | None
+
+
+class CallFilter(In):
+    """Query parameters of GET /api/calls, one per thing the dashboard can be clicked on."""
+
+    needs_review: bool | None = None
+    reason: ReasonCategory | None = None
+    outcome: Outcome | None = None
+    day: date | None = None  # UTC day of started_at
+    scorecard_missed: str | None = None  # the route checks it is a known item id
+
+
+class Bar(BaseModel):
+    key: str
+    count: int
+    unsupported: int
+
+
+class DayPoint(BaseModel):
+    day: str
+    average: float
+    calls: int
+
+
+class ScoreBar(BaseModel):
+    item: str
+    label: str
+    passed: int
+    missed: int
+    unsupported: int
+    rate: float | None
+
+
+class Dashboard(BaseModel):
+    """Over ready calls. A share or average is None when nothing counts towards it."""
+
+    calls: int
+    needs_review: int
+    resolved_share: float | None
+    outcomes_known: int
+    average_sentiment: float | None
+    sentiment_calls: int
+    not_categorised: int
+    unknown_outcomes: int
+    reasons: list[Bar]
+    outcomes: list[Bar]
+    sentiment_by_day: list[DayPoint]
+    scorecard: list[ScoreBar]
+
+
+class TraceResponse(BaseModel):
+    trace: dict[str, Any] | None
+    failed_trace: dict[str, Any] | None
 
 
 class LiveTurn(BaseModel):

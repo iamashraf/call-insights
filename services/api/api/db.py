@@ -1,9 +1,12 @@
 """SQLite tables and the rules for applying events to them."""
 
+import json
 from collections.abc import Callable
 from datetime import datetime
 
 from pydantic import ValidationError
+from sqlalchemy import func
+from sqlalchemy.schema import CreateColumn
 from sqlmodel import Field, Session, SQLModel, col, create_engine, select
 
 from api import models as m
@@ -25,6 +28,15 @@ class Call(SQLModel, table=True):
     summary_short: str | None = None
     storage_prefix: str
     summary: str | None = None
+    # Added after v0.1. New columns must be nullable: _add_missing_columns adds them to old files.
+    analysis_version: int | None = None
+    reason_category: str | None = None
+    reason_evidence: str | None = None
+    outcome_evidence: str | None = None
+    needs_review: bool | None = None
+    review_reasons: str | None = None  # JSON list
+    scorecard: str | None = None  # JSON {id: {answer, evidence}}
+    trajectory: str | None = None
 
 
 class Turn(SQLModel, table=True):
@@ -50,17 +62,44 @@ class Store:
         self.engine = create_engine(url, connect_args={"check_same_thread": False})
         self.call_prefix = call_prefix
         SQLModel.metadata.create_all(self.engine)
+        self._add_missing_columns()
+
+    def _add_missing_columns(self) -> None:
+        """create_all never alters a table. Only adds: existing rows are not dropped or rewritten."""
+        with self.engine.begin() as db:
+            have = {row[1] for row in db.exec_driver_sql("PRAGMA table_info(calls)")}
+            for column in SQLModel.metadata.tables["calls"].columns:
+                if column.name not in have:
+                    ddl = CreateColumn(column).compile(self.engine)
+                    db.exec_driver_sql(f"ALTER TABLE calls ADD COLUMN {ddl}")
 
     def get(self, uuid: str) -> Call | None:
         with Session(self.engine) as s:
             return s.get(Call, uuid)
 
-    def calls(self, limit: int, source: str | None) -> list[Call]:
+    def calls(self, limit: int, source: str | None, where: m.CallFilter | None = None) -> list[Call]:
         query = select(Call).order_by(col(Call.started_at).desc()).limit(limit)
         if source is not None:
             query = query.where(Call.source == source)
+        where = where or m.CallFilter()
+        if where.needs_review is not None:
+            query = query.where(col(Call.needs_review) == where.needs_review)
+        if where.reason is not None:
+            query = query.where(Call.reason_category == where.reason)
+        if where.outcome is not None:
+            query = query.where(Call.outcome == where.outcome)
+        if where.day is not None:
+            # started_at is a UTC "...Z" string, so its first ten characters are the UTC day.
+            query = query.where(func.substr(Call.started_at, 1, 10) == where.day.isoformat())
+        if where.scorecard_missed is not None:
+            path = f'$."{where.scorecard_missed}".answer'
+            query = query.where(func.json_extract(Call.scorecard, path) == "not_found")
         with Session(self.engine) as s:
             return list(s.exec(query))
+
+    def ready_calls(self) -> list[Call]:
+        with Session(self.engine) as s:
+            return list(s.exec(select(Call).where(Call.status == "ready")))
 
     def turns(self, uuid: str) -> list[Turn]:
         query = select(Turn).where(Turn.call_uuid == uuid).order_by(col(Turn.t))
@@ -137,5 +176,17 @@ class Store:
             call.overall_sentiment = result.overall_sentiment
             call.dominant_tone = result.dominant_tone
             call.summary_short = result.summary_short
+            # Every field every time: a rerun must not leave an earlier run's values behind.
+            call.analysis_version = result.analysis_version
+            call.reason_category = result.reason_category
+            call.reason_evidence = result.reason_evidence
+            call.outcome_evidence = result.outcome_evidence
+            reasons, card = result.needs_review, result.scorecard
+            call.needs_review = None if reasons is None else bool(reasons)
+            call.review_reasons = None if reasons is None else json.dumps(reasons)
+            call.scorecard = None
+            if card is not None:
+                call.scorecard = json.dumps({k: v.model_dump() for k, v in card.items()})
+            call.trajectory = result.trajectory
             s.add(call)
             s.commit()

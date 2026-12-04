@@ -84,6 +84,8 @@ class Stack:
                 parse_insights=lambda raw: Insights.model_validate_json(raw).model_dump(mode="json"),
                 parse_rtp=lambda raw: LegRtp.model_validate_json(raw).model_dump(mode="json"),
                 parse_quality=lambda raw: AudioQuality.model_validate_json(raw).model_dump(mode="json"),
+                scorecard_labels={i.id: i.label for i in SCORECARD},
+                parse_trace=lambda raw: Trace.model_validate_json(raw).model_dump(mode="json"),
                 redact=redact,
                 run_scenario=run_scenario,
                 scenarios_dir=SCENARIOS,
@@ -129,6 +131,13 @@ class Stack:
     def events(self) -> list[Event]:
         """Every posted event, checked against the shared schema as well as accepted by the api."""
         return [Event.model_validate_json(r[3]) for r in self.requests if r[2] == "/internal/events"]
+
+    def get(self, path: str) -> Any:
+        with TestClient(self.public, base_url=ORIGIN) as browser:
+            browser.post("/api/auth/login", json={"password": "pw"}, headers={"Origin": ORIGIN})
+            response = browser.get(path)
+            assert response.status_code == 200, response.text
+            return response.json()
 
     def detail(self, call_uuid: str = UUID) -> tuple[dict[str, Any], int]:
         with TestClient(self.public, base_url=ORIGIN) as browser:
@@ -353,7 +362,18 @@ def test_call_flows_from_rec_controller_through_worker_to_api(
         "overall_sentiment": None,
         "dominant_tone": "angry",
         "summary_short": "Caller was charged twice.",
+        "analysis_version": 2,
+        "reason_category": insights.findings.reason.category,
+        "needs_review": bool(insights.findings.needs_review),
     }
+    # What the worker wrote is what the dashboard and the trace route can read.
+    assert stack.get(f"/api/calls/{UUID}/trace")["trace"] == Trace.model_validate_json(trace).model_dump(
+        mode="json"
+    )
+    dashboard = stack.get("/api/dashboard")
+    assert dashboard["calls"] == 1 and dashboard["not_categorised"] == 0
+    assert [bar["item"] for bar in dashboard["scorecard"]] == [i.id for i in SCORECARD]
+    assert sum(bar["missed"] for bar in dashboard["scorecard"]) == len(SCORECARD)
     assert detail["insights"] == insights.model_dump(mode="json")
     live = detail["live_turns"]
     assert [t["speaker"] for t in live] == ["caller", "agent", "caller", "agent"]

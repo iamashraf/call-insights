@@ -3,6 +3,8 @@ from typing import Any
 
 import pytest
 
+UUID = "0b6f9a52-1111-4222-8333-444455556666"
+
 
 def detail(env: Any) -> Any:
     r = env.public.get(f"/api/calls/{env.UUID}")
@@ -28,6 +30,7 @@ def test_lifecycle_from_events_to_ready(env: Any) -> None:
         "uuid": env.UUID, "source": "softphone", "caller": "1000", "callee": "2000",
         "started_at": "2026-12-02T10:00:00Z", "duration": None, "status": "in_progress",
         "outcome": None, "overall_sentiment": None, "dominant_tone": None, "summary_short": None,
+        "reason_category": None, "needs_review": None, "analysis_version": None,
     }  # fmt: skip
     assert d["insights"] is None and d["summary"] == "so far"
     assert d["live_turns"] == [
@@ -227,3 +230,116 @@ def test_unreadable_quality_files_do_not_hide_the_rest(env: Any) -> None:
     d = detail(env)
     assert d["quality"] == {"network": {"caller": None, "agent": {"in_mos": 3.1}}, "audio": None}
     assert d["insights"] == {"summary": "final"}
+
+
+V2 = {
+    "analysis_version": 2, "reason_category": "billing", "reason_evidence": "quoted",
+    "outcome_evidence": "quoted", "needs_review": ["sentiment_worsened"], "trajectory": "worsened",
+    "scorecard": {"identity_checked": {"answer": "not_found", "evidence": "not_found"},
+                  "empathy_shown": {"answer": "yes", "evidence": "quoted"}},
+}  # fmt: skip
+
+
+def test_put_stores_new_fields_and_a_rerun_overwrites_all_of_them(env: Any) -> None:
+    env.login()
+    env.start()
+    assert env.put(**V2) == 204
+    row = env.store.get(env.UUID)
+    assert json.loads(row.review_reasons) == ["sentiment_worsened"]
+    assert json.loads(row.scorecard) == V2["scorecard"]
+    assert (row.reason_evidence, row.outcome_evidence, row.trajectory) == ("quoted", "quoted", "worsened")
+    call = detail(env)["call"]
+    assert (call["reason_category"], call["needs_review"], call["analysis_version"]) == ("billing", True, 2)
+    assert env.put(**{**V2, "needs_review": []}) == 204
+    assert detail(env)["call"]["needs_review"] is False
+    assert env.put() == 204  # an older worker: nothing stale stays
+    row = env.store.get(env.UUID)
+    assert (row.reason_category, row.needs_review, row.review_reasons, row.scorecard) == (None,) * 4
+
+
+def test_put_without_new_fields_still_works(env: Any) -> None:
+    env.login()
+    env.start()
+    assert env.put() == 204
+    call = detail(env)["call"]
+    assert (call["status"], call["analysis_version"], call["needs_review"]) == ("ready", 1, None)
+
+
+def test_calls_filter_by_reason_review_day_and_scorecard(env: Any) -> None:
+    env.login()
+    env.start()
+    assert env.put(**V2) == 204
+    other = env.UUID.replace("0b6f9a52", "ffffffff")
+    data = {"source": "softphone", "caller": "1", "callee": "2", "started_at": "2026-12-03T00:00:00Z"}
+    env.event("call_started", data, uuid=other)
+
+    def uuids(query: str) -> list[str]:
+        r = env.public.get(f"/api/calls?{query}")
+        assert r.status_code == 200, r.text
+        return [c["uuid"] for c in r.json()]
+
+    assert uuids("reason=billing&limit=1") == [env.UUID]  # filtered first, then limited
+    assert uuids("reason=fraud") == []
+    assert uuids("needs_review=true") == [env.UUID]
+    assert uuids("needs_review=false") == []
+    assert uuids("outcome=resolved") == [env.UUID]
+    assert uuids("day=2026-12-02") == [env.UUID]
+    assert uuids("day=2026-12-03") == [other]
+    assert uuids("scorecard_missed=identity_checked") == [env.UUID]
+    assert uuids("scorecard_missed=empathy_shown") == []
+    assert uuids("reason=billing&day=2026-12-03") == []
+    assert uuids("source=softphone&needs_review=true") == [env.UUID]
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["reason=nope", "outcome=great", "day=yesterday", "needs_review=maybe", "day=2026-13-01",
+     "scorecard_missed=nope", "scorecard_missed=", "scorecard_missed=a%22%29%20OR%201%3D1--"],
+)  # fmt: skip
+def test_bad_filter_values_are_422(env: Any, query: str) -> None:
+    env.login()
+    r = env.public.get(f"/api/calls?{query}")
+    assert r.status_code == 422, query
+    assert "OR 1=1" not in r.text
+
+
+def trace_file(started_at: str, result: str = "ready") -> bytes:
+    return json.dumps({"call_uuid": UUID, "started_at": started_at, "result": result, "records": []}).encode()
+
+
+def test_trace_needs_a_session_and_returns_both_files(env: Any) -> None:
+    url = f"/api/calls/{env.UUID}/trace"
+    assert env.public.get(url).status_code == 401
+    assert env.public.get("/api/calls/not-a-uuid/trace").status_code == 401
+    env.login()
+    assert env.public.get(url).status_code == 404  # unknown call
+    assert env.public.get("/api/calls/not-a-uuid/trace").status_code == 422
+    assert env.public.get("/api/calls/..%2F..%2Fetc/trace").status_code in (404, 422)
+    env.start()
+    assert env.public.get(url).json() == {"trace": None, "failed_trace": None}
+    env.storage.put(f"{env.PREFIX}/trace-failed.json", trace_file("2026-12-02T10:05:00Z", "failed"))
+    body = env.public.get(url).json()  # only the failed one
+    assert body["trace"] is None and body["failed_trace"]["result"] == "failed"
+    env.storage.put(f"{env.PREFIX}/trace.json", trace_file("2026-12-02T10:00:00Z"))
+    body = env.public.get(url).json()  # a failed rerun, newer than the results
+    assert body["trace"] == json.loads(trace_file("2026-12-02T10:00:00Z"))
+    assert body["failed_trace"]["started_at"] == "2026-12-02T10:05:00Z"
+
+
+@pytest.mark.parametrize("later", ["2026-12-02T10:05:00.500000Z", "2026-12-02T10:05:00Z"])
+def test_a_failed_trace_that_is_not_newer_is_left_out(env: Any, later: str) -> None:
+    env.login()
+    env.start()
+    # As strings "...00Z" sorts after "...00.5Z": the times must be compared as times.
+    env.storage.put(f"{env.PREFIX}/trace-failed.json", trace_file("2026-12-02T10:05:00Z", "failed"))
+    env.storage.put(f"{env.PREFIX}/trace.json", trace_file(later))
+    body = env.public.get(f"/api/calls/{env.UUID}/trace").json()
+    assert body["trace"] is not None and body["failed_trace"] is None
+
+
+def test_unreadable_trace_is_none_and_logged_by_name_only(env: Any, caplog: Any) -> None:
+    env.login()
+    env.start()
+    env.storage.put(f"{env.PREFIX}/trace.json", b'{"records": "secret words"}')
+    assert env.public.get(f"/api/calls/{env.UUID}/trace").json() == {"trace": None, "failed_trace": None}
+    assert "trace.json unreadable" in caplog.text and "secret words" not in caplog.text
