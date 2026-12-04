@@ -230,7 +230,7 @@ services:
     image: localhost/call-insights-ui
     networks: [internal]
     user: "10005:10005"
-    ports: ["8443:8443/tcp"]
+    ports: ["127.0.0.1:8443:8443/tcp"] # this machine only
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10005", gid: "10005", mode: "0400"}
       - {source: call_insights_tls_crt_ui, target: tls.crt, uid: "10005", gid: "10005", mode: "0400"}

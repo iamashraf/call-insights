@@ -25,8 +25,8 @@ PUBLIC_PORT, INTERNAL_PORT = 8000, 8200
 def allowed_origins(env: dict[str, str]) -> frozenset[str]:
     if value := env.get("UI_ORIGIN"):
         return frozenset(o.strip().rstrip("/") for o in value.split(",") if o.strip())
-    hosts = ["localhost", "127.0.0.1", env.get("HOST_LAN_IP", "")]
-    return frozenset(f"https://{h}:8443" for h in hosts if h)
+    hosts = ("localhost", "127.0.0.1", "call-analytics.localhost")
+    return frozenset(f"https://{h}:8443" for h in hosts)
 
 
 async def serve(*servers: uvicorn.Server) -> None:
