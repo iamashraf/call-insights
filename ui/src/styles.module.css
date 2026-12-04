@@ -151,3 +151,42 @@ form.card {
   align-self: flex-end;
   background: #f1f1ee;
 }
+.counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.5rem;
+}
+.counts button {
+  padding: 0.75rem;
+  text-align: left;
+}
+.counts b {
+  font-size: 1.5rem;
+}
+.charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+.charts > section {
+  min-width: 0;
+  margin-bottom: 0;
+}
+.picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+.counts button[aria-pressed="true"],
+.picks button[aria-pressed="true"] {
+  border: 2px solid #1a1a1a;
+  font-weight: 700;
+}
+.note {
+  margin: 0.25rem 0;
+  font-size: 0.85rem;
+  color: #555;
+}

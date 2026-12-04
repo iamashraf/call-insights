@@ -35,7 +35,8 @@ describe("login", () => {
     open("/");
     await userEvent.type(await screen.findByLabelText("Password"), "hunter2");
     await userEvent.click(screen.getByRole("button", { name: "Log in" }));
-    await screen.findByRole("heading", { name: "Calls" });
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(screen.getByRole("link", { name: "Overview" })).toBeTruthy();
     expect(seen.find((r) => r.method === "POST")?.body).toEqual({ password: "hunter2" });
   });
 
@@ -83,6 +84,17 @@ describe("calls list", () => {
     expect(screen.getByRole("link", { name: /2026/ }).getAttribute("href")).toBe(`/live/${UUID}`);
   });
 
+  it("shows a dash for no outcome and no summary, and the reason and review columns", async () => {
+    fakeApi({
+      ...SESSION,
+      [LIST]: [call({ outcome: null, summary_short: "", reason_category: "account_access", needs_review: true })],
+    });
+    open("/");
+    const row = (await screen.findByText("Account access")).closest("tr") as HTMLElement;
+    const cells = within(row).getAllByRole("cell").map((c) => c.textContent);
+    expect([cells[3], cells[4], cells[5], cells[8]]).toEqual(["-", "Account access", "Needs review", "-"]);
+  });
+
   it("shows an error instead of trusting a malformed response", async () => {
     fakeApi({ ...SESSION, [LIST]: [{ uuid: 5 }] });
     open("/");
@@ -99,6 +111,37 @@ describe("call detail", () => {
     expect(document.querySelector("script, img")).toBeNull();
     for (const text of ["duplicate charge", "refund posts in 5 to 7 days", "Oh great, thanks a lot.", "Raised voice"])
       expect(screen.getByText(new RegExp(text))).toBeTruthy();
+  });
+
+  const old = detail().insights as object;
+  const failed = { evidence: "failed", quotes: [] };
+  const v2 = {
+    reason: { ...failed, category: null, text: "" },
+    outcome: { ...failed, value: null },
+    next_steps: [{ evidence: "quoted", quotes: [{ turn: 0, words: "refund" }], text: "refund" }],
+    key_moments: [{ evidence: "unsupported", quotes: [], t: null, type: "confusion", note: "n" }],
+    scorecard: [{ ...failed, item: "identity", answer: null }],
+    failed_steps: ["summary", "reason", "outcome"],
+    needs_review: ["outcome_failed"],
+  };
+
+  it.each([
+    ["without findings", {}],
+    ["with null findings", { findings: null }],
+    ["with findings", { findings: v2 }],
+  ])("opens a call %s, with no summary and no outcome", async (_name, extra) => {
+    fakeApi({
+      ...SESSION,
+      [ONE]: detail(
+        { insights: { ...old, summary: null, outcome: null, reason: "", ...extra }, summary: "Running words." },
+        { outcome: null },
+      ),
+    });
+    open(`/calls/${UUID}`);
+    const summary = (await screen.findByRole("heading", { name: "Summary" })).closest("section") as HTMLElement;
+    expect(summary.querySelector("p")?.textContent).toBe("-");
+    expect(screen.queryByText("Running words.")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("seeks the audio when a turn is clicked", async () => {
@@ -192,6 +235,17 @@ describe("scenarios", () => {
     await waitFor(() => { expect(screen.getByText(/escalated, improved/)).toBeTruthy(); });
     expect(screen.getByText(/resolved, improved/)).toBeTruthy();
     expect(screen.getByText("Differs from expected")).toBeTruthy();
+  });
+
+  it("shows a dash for an unknown outcome", async () => {
+    fakeApi({
+      ...SESSION,
+      "GET /api/scenarios": [card],
+      [LATEST]: [call()],
+      [ONE]: detail({ insights: { ...(detail().insights as object), outcome: null } }),
+    });
+    open("/scenarios");
+    await screen.findByText(/Actual: -, improved/);
   });
 
   it("runs a scenario and opens the live view", async () => {

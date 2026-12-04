@@ -12,7 +12,7 @@ async function loadCards(auto: boolean): Promise<Card[]> {
   const scenarios = await api.scenarios(auto);
   return Promise.all(
     scenarios.map(async (s) => {
-      const [call] = await api.calls(1, auto, `scenario:${s.id}`);
+      const [call] = await api.calls(1, auto, { source: `scenario:${s.id}` });
       return { ...s, latest: call ? await api.call(call.uuid, auto) : null };
     }),
   );
@@ -28,7 +28,7 @@ function Actual({ card }: { card: Card }) {
   return (
     <>
       <p>
-        Actual: {outcome}, {caller_sentiment.trajectory}. {link}
+        Actual: {outcome ?? "-"}, {caller_sentiment.trajectory}. {link}
       </p>
       <p className={matches ? styles.positive : styles.negative}>
         {matches ? "Matches expected" : "Differs from expected"}

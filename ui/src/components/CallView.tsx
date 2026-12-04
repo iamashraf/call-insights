@@ -41,7 +41,8 @@ export default function CallView({ detail }: { detail: CallDetail }) {
   const audio = useRef<HTMLAudioElement>(null);
   const turns = insights ? insights.turns : detail.live_turns;
   const running = call.status === "in_progress";
-  const summary = insights?.summary ?? detail.summary;
+  // Final results with an empty summary must not fall back to the running one.
+  const summary = insights ? insights.summary || "-" : (detail.summary ?? "No summary yet.");
 
   const seek = (t: number) => {
     const player = audio.current;
@@ -83,11 +84,11 @@ export default function CallView({ detail }: { detail: CallDetail }) {
 
       <section className={styles.card} aria-labelledby="summary">
         <h2 id="summary">{insights ? "Summary" : "Running summary"}</h2>
-        <p aria-live="polite">{summary ?? "No summary yet."}</p>
+        <p aria-live="polite">{summary}</p>
         {insights && (
           <>
             <p>
-              <strong>Reason:</strong> {insights.reason}
+              <strong>Reason:</strong> {insights.reason || "-"}
             </p>
             <h3>Next steps</h3>
             <ul>
