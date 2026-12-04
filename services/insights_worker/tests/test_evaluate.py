@@ -72,3 +72,21 @@ def test_eval_files_load() -> None:
     # Counts only in the assert, so a failure cannot dump held-out turns.
     counts = len(load(ROOT / "eval/tuning.jsonl")), len(load(ROOT / "eval/holdout.jsonl"))
     assert counts == (30, 20)
+
+
+def test_every_call_failed_exits_non_zero_without_a_score(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(transcript: list[dict[str, str]], log: TraceLog) -> list[float]:
+        raise steps.StepFailed("sentiment")
+
+    monkeypatch.setattr(steps, "sentiment", fail)
+    monkeypatch.setenv("OLLAMA_MODEL", "llama-test")
+    path = tmp_path / "tuning.jsonl"
+    path.write_text("".join(json.dumps(call(i).model_dump()) + "\n" for i in ("a", "b")))
+
+    with pytest.raises(SystemExit) as stopped:
+        evaluate.main([str(path)])
+
+    assert stopped.value.code == "all 2 calls failed, so there is no score. Is the model reachable?"
+    assert "accuracy" not in capsys.readouterr().out

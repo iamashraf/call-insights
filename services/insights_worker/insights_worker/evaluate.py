@@ -85,8 +85,10 @@ def main(argv: list[str]) -> None:
     started = time.monotonic()
     scores = asyncio.run(_run(calls))
     seconds = (time.monotonic() - started) / max(len(calls), 1)
-    report = score(calls, scores)
     failed = [call_id for call_id, got in scores.items() if got is None]
+    if calls and len(failed) == len(calls):
+        sys.exit(f"all {len(calls)} calls failed, so there is no score. Is the model reachable?")
+    report = score(calls, scores)
     print(f"accuracy: {report.accuracy:.1%} ({report.turns_ok}/{report.turns_total} turns)")
     print(f"failed calls: {len(failed)}" + (f" ({', '.join(failed)})" if failed else ""))
     print(f"seconds per call: {seconds:.1f}")
