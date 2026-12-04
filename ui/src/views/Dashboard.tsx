@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, type CallFilter, type Dashboard as Numbers } from "../api";
 import { label, useTitle } from "../format";
@@ -198,6 +198,7 @@ export default function Dashboard() {
   const [error, setError] = useState("");
   const [params, setParams] = useSearchParams();
   useTitle("Overview");
+  const shown = useRef<HTMLSpanElement>(null);
 
   const latest = useLatest();
   const load = useCallback(
@@ -239,14 +240,6 @@ export default function Dashboard() {
       <h1>Overview</h1>
       {error && <p role="alert">{error}</p>}
       {!data && !error && <p>Loading…</p>}
-      {empty && (
-        <>
-          <p>No calls yet.</p>
-          <p>
-            <Link to="/scenarios">Run a scenario</Link>
-          </p>
-        </>
-      )}
       {data && !empty && (
         <>
           {/* No filter selects by sentiment, so that count, like the total, shows every call. */}
@@ -271,17 +264,19 @@ export default function Dashboard() {
           <Charts data={data} {...pick} />
         </>
       )}
-      {!empty && (data || query) && (
+      {(data || query) && (
         <p>
-          <span role="status">{describe(filter, data)}</span>{" "}
+          <span role="status" ref={shown} tabIndex={-1}>
+            {describe(filter, data)}
+          </span>{" "}
           {query && (
-            <button type="button" onClick={() => { show({}); }}>
+            <button type="button" onClick={() => { shown.current?.focus(); show({}); }}>
               Clear
             </button>
           )}
         </p>
       )}
-      <CallsList filter={filter} hidden={empty} onChange={() => { load(true); }} />
+      <CallsList filter={filter} onChange={() => { load(true); }} />
     </>
   );
 }

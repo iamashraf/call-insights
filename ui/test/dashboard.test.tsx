@@ -86,6 +86,8 @@ describe("overview", () => {
     expect(search).toBe("?needs_review=true");
     await userEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(search).toBe("");
+    // The button is gone, so focus moves to the line that says what is shown.
+    expect(document.activeElement).toBe(screen.getByRole("status"));
     await screen.findByText("Refund issued.");
   });
 
@@ -145,6 +147,31 @@ describe("overview", () => {
     });
     await userEvent.click(bar);
     expect(search).toBe("?reason=billing");
+  });
+
+  it("filters by the clicked bar when an earlier item has no rate", async () => {
+    drawCharts();
+    const rows = [...(dashboard().scorecard)].reverse();
+    fakeApi({ ...SESSION, [LIST]: [call()], [DASH]: dashboard({ scorecard: rows }) });
+    open();
+    const bar = await waitFor(() => {
+      const found = screen.getByRole("region", { name: "Scorecard pass rate" }).querySelectorAll(".recharts-bar-rectangle path");
+      expect(found).toHaveLength(1);
+      return found[0] as Element;
+    });
+    await userEvent.click(bar);
+    expect(search).toBe("?scorecard_missed=identity");
+  });
+
+  it.each([
+    ["in progress", { status: "in_progress", outcome: null }, "In progress", `/live/${UUID}`],
+    ["failed", { status: "failed", outcome: null }, "Analysis failed", `/calls/${UUID}`],
+  ])("lists a call that is %s when no call has results yet", async (_name, over, text, href) => {
+    fakeApi({ ...SESSION, [LIST]: [call(over)], [DASH]: dashboard({ calls: 0 }) });
+    open();
+    await screen.findByText(text);
+    expect(screen.getByRole("link", { name: /2026/ }).getAttribute("href")).toBe(href);
+    expect(screen.queryByText("No calls yet.")).toBeNull();
   });
 
   it("hides the charts from screen readers and keeps them out of the tab order", async () => {

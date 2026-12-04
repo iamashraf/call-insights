@@ -11,13 +11,11 @@ const STATUS = { in_progress: null, processing: "Analyzing…", ready: "-", fail
 
 type Props = {
   filter: CallFilter;
-  /** Draws nothing, but keeps listening for the first call. */
-  hidden: boolean;
   /** Rows may have changed; this list owns the page's one live socket. */
   onChange: () => void;
 };
 
-export default function CallsList({ filter, hidden, onChange }: Props) {
+export default function CallsList({ filter, onChange }: Props) {
   const query = JSON.stringify(filter);
   // Rows are kept with their filter, so those of the last one never show under the next.
   const [found, setFound] = useState<{ query: string; calls: CallItem[] } | null>(null);
@@ -56,15 +54,19 @@ export default function CallsList({ filter, hidden, onChange }: Props) {
     },
   );
 
-  if (hidden) return null;
-
   return (
     <>
       <h2>Calls</h2>
       {error && <p role="alert">{error}</p>}
       {!error && !calls && <p>Loading…</p>}
-      {calls?.length === 0 && (
-        <p>{query === "{}" ? "No calls yet. Run a scenario or dial in with a softphone." : "No calls match this filter."}</p>
+      {calls?.length === 0 && query !== "{}" && <p>No calls match this filter.</p>}
+      {calls?.length === 0 && query === "{}" && (
+        <>
+          <p>No calls yet.</p>
+          <p>
+            <Link to="/scenarios">Run a scenario</Link>
+          </p>
+        </>
       )}
       {!!calls?.length && (
         <div className={styles.scroll}>
