@@ -67,9 +67,8 @@ services:
     build:
       context: ./freeswitch
       additional_contexts:
-        audiotap: ${AUDIO_TAP_SRC:-../mod_audio_tap}
+        audiotap: ./build/mod_audio_tap   # the pinned commit, exported by `make module-src`
       args:
-        MOD_AUDIO_TAP_REF: ${MOD_AUDIO_TAP_REF:-unset}
         AUDIO_TAP: ${AUDIO_TAP:-off}
     image: localhost/call-insights-freeswitch
     networks:

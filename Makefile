@@ -26,22 +26,30 @@ CONTAINERFILES = $(shell git ls-files '*Containerfile')
 HADOLINT_IGNORE = --ignore DL3008 --ignore DL3018
 
 .PHONY: help up down build pki pki-rotate secrets prompts host-check host-proxy hooks scenario \
-        test test-infra test-py test-ui e2e e2e-kamailio security lint-containers ruff pip-audit \
+        module-src base test test-infra test-py test-ui e2e e2e-kamailio security lint-containers ruff pip-audit \
         npm-audit gitleaks trivy tls-check check
 
 help:
-	@echo "up down build pki pki-rotate secrets prompts host-check host-proxy hooks"
+	@echo "up down build base module-src pki pki-rotate secrets prompts host-check host-proxy hooks"
 	@echo "test (unit) e2e (needs secrets) security check scenario NAME=<id>"
 
 # --- stack ---
-up: pki secrets prompts
+up: pki secrets prompts module-src
 	$(COMPOSE) up -d --build
 
 down:
 	$(COMPOSE) down
 
-build: prompts
+build: prompts module-src
 	$(COMPOSE) build
+
+# The pinned mod_audio_tap commit (freeswitch/mod_audio_tap.commit), exported to build/mod_audio_tap.
+module-src:
+	sh scripts/module-src.sh
+
+# localhost/freeswitch-base, from the same commit. Slow the first time; run it once before `build`.
+base: module-src
+	$(MAKE) -C build/mod_audio_tap base
 
 pki:
 	sh pki/dev-ca.sh
@@ -80,6 +88,7 @@ test-infra:
 	$(RUN) --network none $(SRC) --entrypoint sh localhost/call-insights-kamailio tests/e2e/test_kamailio_provision.sh
 	sh tests/e2e/test_host_check.sh
 	sh tests/e2e/test_pki_guard.sh
+	sh tests/e2e/test_module_src.sh
 	$(RUN) --network none $(SRC) docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
 	  sh tests/e2e/test_freeswitch_entrypoint.sh
 	PODMAN="$(PODMAN)" PROXY_IMG=$(NGINX_IMG) UV_IMG=$(UV_IMG) sh tests/e2e/test_host_proxy.sh
@@ -113,9 +122,9 @@ e2e-kamailio:
 	$(KTEST) run --rm sipp flood; s3=$$?; \
 	$(MAKE) e2e-clean; [ $$s1 = 0 ] && [ $$s2 = 0 ] && [ $$s3 = 0 ]
 
-# The real FreeSWITCH (needs localhost/freeswitch-base) behind Kamailio, with the ESL path
+# The real FreeSWITCH (needs localhost/freeswitch-base, `make base`) behind Kamailio, with the ESL path
 # (ghostunnel -> esl-filter -> ESL).
-e2e-freeswitch: prompts
+e2e-freeswitch: prompts module-src
 	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
 	$(PODMAN) build -q -t localhost/call-insights-sipp tests/e2e/sipp >/dev/null
 	$(COMPOSE) build freeswitch esl-filter
@@ -143,10 +152,10 @@ e2e-freeswitch: prompts
 	  call-insights_freeswitch_1 call-insights_kamailio_1 >/dev/null; exit $$s
 
 # Live audio from mod_audio_tap through rec-controller, tap-receiver, insights-worker and api,
-# with fake model endpoints (tests/e2e/fake). Needs AUDIO_TAP=on and AUDIO_TAP_SRC.
+# with fake model endpoints (tests/e2e/fake). Needs AUDIO_TAP=on and the module clone.
 .PHONY: e2e-fake
-e2e-fake: prompts
-	@[ "$(AUDIO_TAP)" = on ] || { echo "e2e-fake: set AUDIO_TAP=on and AUDIO_TAP_SRC"; exit 1; }
+e2e-fake: prompts module-src
+	@[ "$(AUDIO_TAP)" = on ] || { echo "e2e-fake: set AUDIO_TAP=on"; exit 1; }
 	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
 	$(PODMAN) build -q -t localhost/call-insights-sipp tests/e2e/sipp >/dev/null
 	FAKE="$(COMPOSE) -f compose.yaml -f tests/e2e/fake/compose.fake.yaml --profile fake" RUN="$(RUN)" \

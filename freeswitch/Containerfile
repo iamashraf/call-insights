@@ -2,7 +2,8 @@
 # `make base` (stage "freeswitch" of its Containerfile: FreeSWITCH in /usr/local/freeswitch,
 # sofia-sip, spandsp and libwebsockets in /usr/local, with headers and pkg-config).
 # A local image cannot be pinned by registry digest; its tag carries the FreeSWITCH version.
-# mod_audio_tap comes from the build context "audiotap" (a checkout at MOD_AUDIO_TAP_REF).
+# mod_audio_tap comes from the build context "audiotap": the commit in mod_audio_tap.commit,
+# exported by scripts/module-src.sh. The image records the id in /usr/local/share/mod_audio_tap.commit.
 # AUDIO_TAP=off skips the module until it builds; FreeSWITCH then logs it as absent.
 ARG BASE=localhost/freeswitch-base:1.11.4
 ARG AUDIO_TAP=on
@@ -10,7 +11,6 @@ ARG AUDIO_TAP=on
 FROM ${BASE} AS fs
 
 FROM fs AS tap-on
-ARG MOD_AUDIO_TAP_REF
 # Build stages run as root; the runtime stage sets a non-root user.
 # hadolint ignore=DL3002
 USER 0
@@ -18,8 +18,9 @@ WORKDIR /src
 # "audiotap" is a named build context (compose additional_contexts), not a stage.
 # hadolint ignore=DL3022
 COPY --from=audiotap . ./
-RUN echo "mod_audio_tap ${MOD_AUDIO_TAP_REF}" \
- && make && mkdir -p /out/usr/local/freeswitch/mod && make install DESTDIR=/out
+RUN echo "mod_audio_tap $(cat mk/pinned-commit)" \
+ && make && mkdir -p /out/usr/local/freeswitch/mod /out/usr/local/share && make install DESTDIR=/out \
+ && cp mk/pinned-commit /out/usr/local/share/mod_audio_tap.commit
 
 FROM fs AS tap-off
 # hadolint ignore=DL3002
