@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import logging
+from collections.abc import Callable
 from typing import Annotated, Any
 
 import anyio
@@ -94,6 +95,15 @@ def add_public_routes(app: FastAPI, state: State) -> None:
     ) -> list[m.CallItem]:
         return [_item(c) for c in store.calls(limit, source)]
 
+    def read(call: Call, name: str, parse: Callable[[bytes], dict[str, Any]]) -> dict[str, Any] | None:
+        try:
+            return parse(deps.storage.get(f"{call.storage_prefix}/{name}"))
+        except FileNotFoundError:
+            return None
+        except (OSError, KeyError, ValueError):
+            log.warning("%s unreadable", name, extra={"call_uuid": call.uuid})
+            return None
+
     @api.get("/calls/{uuid}")
     async def call_detail(uuid: CallUuid) -> m.CallDetail:
         call = find(uuid)
@@ -108,6 +118,13 @@ def add_public_routes(app: FastAPI, state: State) -> None:
             insights=insights,
             live_turns=[m.LiveTurn.model_validate(t.model_dump()) for t in store.turns(uuid)],
             summary=call.summary,
+            quality=m.Quality(
+                network=m.Network(
+                    caller=read(call, "rtp-caller.json", deps.parse_rtp),
+                    agent=read(call, "rtp-agent.json", deps.parse_rtp),
+                ),
+                audio=read(call, "quality.json", deps.parse_quality),
+            ),
         )
 
     @api.get("/calls/{uuid}/audio")

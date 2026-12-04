@@ -201,3 +201,29 @@ def test_scenarios_listing_and_unknown_run(env: Any) -> None:
     ]  # fmt: skip
     r = env.public.post("/api/scenarios/other/run", headers={"Origin": env.ORIGIN, "X-CSRF-Token": csrf})
     assert r.status_code == 404 and env.ran == []
+
+
+def test_quality_is_unavailable_until_its_files_exist(env: Any) -> None:
+    env.login()
+    env.start()
+    assert detail(env)["quality"] == {"network": {"caller": None, "agent": None}, "audio": None}
+    env.storage.put(f"{env.PREFIX}/rtp-caller.json", b'{"in_mos": 4.2}')
+    env.storage.put(f"{env.PREFIX}/quality.json", b'{"talk_over_count": 1}')
+    env.end()
+    assert detail(env)["quality"] == {
+        "network": {"caller": {"in_mos": 4.2}, "agent": None},
+        "audio": {"talk_over_count": 1},
+    }
+
+
+def test_unreadable_quality_files_do_not_hide_the_rest(env: Any) -> None:
+    env.login()
+    env.start()
+    env.storage.put(f"{env.PREFIX}/rtp-caller.json", b"{not json")
+    env.storage.put(f"{env.PREFIX}/rtp-agent.json", b'{"in_mos": 3.1}')
+    env.storage.put(f"{env.PREFIX}/quality.json", b"\xff")
+    env.storage.put(f"{env.PREFIX}/insights.json", json.dumps({"summary": "final"}).encode())
+    assert env.put() == 204
+    d = detail(env)
+    assert d["quality"] == {"network": {"caller": None, "agent": {"in_mos": 3.1}}, "audio": None}
+    assert d["insights"] == {"summary": "final"}

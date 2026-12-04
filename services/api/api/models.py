@@ -171,11 +171,24 @@ class LiveTurn(BaseModel):
     tone_conf: float | None
 
 
+class Network(BaseModel):
+    caller: dict[str, Any] | None
+    agent: dict[str, Any] | None
+
+
+class Quality(BaseModel):
+    """None wherever the file is missing or unreadable: unavailable, never zero."""
+
+    network: Network
+    audio: dict[str, Any] | None
+
+
 class CallDetail(BaseModel):
     call: CallItem
     insights: dict[str, Any] | None
     live_turns: list[LiveTurn]
     summary: str | None
+    quality: Quality
 
 
 class Expected(In):

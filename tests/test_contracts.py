@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 from urllib.parse import urlsplit
 
 import httpx
@@ -26,12 +26,12 @@ from api.scenario_client import runner
 from fastapi.testclient import TestClient
 from insights import clients, tone, vad
 from insights.redact import redact
-from insights.schemas import Event, Insights, Metadata, TapStats
+from insights.schemas import AudioQuality, Event, Insights, LegRtp, Metadata, RtpStatName, TapStats
 from insights.storage import LocalStorage, call_prefix
 from insights.vad import Segmenter
 from insights_worker.app import Worker, create_app
 from rec_controller.__main__ import posters
-from rec_controller.controller import Controller
+from rec_controller.controller import RTP_STATS, Controller
 from scenario_runner import app as scenario_app
 from scenario_runner import library
 from scenario_runner import runner as scenario_calls
@@ -72,6 +72,8 @@ class Stack:
                 storage=self.storage,
                 call_prefix=call_prefix,
                 parse_insights=lambda raw: Insights.model_validate_json(raw).model_dump(mode="json"),
+                parse_rtp=lambda raw: LegRtp.model_validate_json(raw).model_dump(mode="json"),
+                parse_quality=lambda raw: AudioQuality.model_validate_json(raw).model_dump(mode="json"),
                 redact=redact,
                 run_scenario=run_scenario,
                 scenarios_dir=SCENARIOS,
@@ -253,7 +255,9 @@ async def tap(stack: Stack, command: str) -> None:
         session.finalize(complete=True)
 
 
-async def run_call(stack: Stack, *, caller: str = "1001", with_tap: bool = True) -> None:
+async def run_call(
+    stack: Stack, *, caller: str = "1001", with_tap: bool = True, legs: tuple[dict[str, str], ...] = ()
+) -> None:
     """One call: rec-controller, then the tap, then the worker job, all reporting to the api."""
     commands: list[str] = []
 
@@ -271,7 +275,9 @@ async def run_call(stack: Stack, *, caller: str = "1001", with_tap: bool = True)
             recording(stack.recordings / f"{UUID}.wav")
             path = f"/recordings/{UUID}.wav"
             await controller.handle(esl_event("RECORD_STOP", caller, **{"Record-File-Path": path}))
-            await controller.handle(esl_event("CHANNEL_HANGUP_COMPLETE", caller))
+            await controller.handle(esl_event("CHANNEL_HANGUP_COMPLETE", caller, **(legs[0] if legs else {})))
+            for leg in legs[1:]:
+                await controller.handle(leg)
             await controller.drain()
             await stack.worker.queue.join()
     finally:
@@ -330,6 +336,39 @@ def test_call_flows_from_rec_controller_through_worker_to_api(
     # api.sqlite3 and pending/ share the volume: a worker restart must not take them for calls.
     asyncio.run(stack.worker.requeue_unfinished())
     assert stack.worker.queue.qsize() == 0
+
+
+def test_quality_flows_from_freeswitch_and_the_recording_to_the_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert get_args(RtpStatName) == RTP_STATS  # rec-controller writes what the api accepts
+    fake_models(monkeypatch)
+    stack = Stack(tmp_path)
+    rtp = {f"variable_rtp_audio_{name}": "12.50" for name in RTP_STATS}
+    agent = {
+        "Event-Name": "CHANNEL_HANGUP_COMPLETE",
+        "Unique-ID": str(uuid.uuid4()),
+        "Call-Direction": "outbound",
+        "variable_originator": UUID,
+        "Caller-Channel-Answered-Time": esl_event("x")["Caller-Channel-Answered-Time"],
+        "Caller-Channel-Hangup-Time": esl_event("CHANNEL_HANGUP_COMPLETE")["Caller-Channel-Hangup-Time"],
+        **rtp,
+        "variable_rtp_audio_in_mos": "4.10",
+    }
+    asyncio.run(run_call(stack, legs=(rtp, agent)))
+
+    quality, _ = stack.detail()
+    network, audio = quality["quality"]["network"], quality["quality"]["audio"]
+    assert network["caller"] == {
+        "stats": dict.fromkeys(RTP_STATS, 12.5), "answered_s": 20.0, "flaws_verified": True,
+    }  # fmt: skip
+    assert network["agent"]["stats"] == dict.fromkeys(RTP_STATS, 12.5) | {"in_mos": 4.1}
+    assert audio == AudioQuality.model_validate_json(stack.storage.get(f"{PREFIX}/quality.json")).model_dump(
+        mode="json"
+    )
+    # recording() is a constant 1000 / -1000: no pauses, so it reads as a noise floor, not speech
+    assert audio["caller"]["noise_floor_dbfs"] == pytest.approx(-30.3, abs=0.1)
+    assert (audio["caller"]["speech_s"], audio["caller"]["flags"]) == (0, ["noisy"])
 
 
 def _posts(stack: Stack) -> list[tuple[str, str, str, bytes, int]]:

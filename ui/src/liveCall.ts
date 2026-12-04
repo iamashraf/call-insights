@@ -19,6 +19,7 @@ export function blank(uuid: string): CallDetail {
     insights: null,
     live_turns: [],
     summary: null,
+    quality: null,
   };
 }
 
@@ -32,15 +33,17 @@ export function merge(current: CallDetail | null, fetched: CallDetail): CallDeta
   for (const turn of fetched.live_turns) {
     if (turn.sentiment !== null || !turns.has(turn.turn_id)) turns.set(turn.turn_id, turn);
   }
-  let { call, insights } = fetched;
+  let { call, insights, quality } = fetched;
   if (current && RANK[call.status] < RANK[current.call.status]) {
     const { status, duration, outcome } = current.call;
     call = { ...call, status, duration: duration ?? call.duration, outcome: outcome ?? call.outcome };
     insights ??= current.insights;
+    quality = current.quality ?? quality;
   }
   return {
     call,
     insights,
+    quality,
     live_turns: [...turns.values()].sort(byTime),
     summary: fetched.summary ?? current?.summary ?? null,
   };

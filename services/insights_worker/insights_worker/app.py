@@ -12,16 +12,17 @@ from typing import Any
 import httpx
 from fastapi import FastAPI
 from insights import tls, tone
-from insights.schemas import CallUuid, Event, Insights, Metadata
+from insights.schemas import CallUuid, Event, Metadata
 from insights.storage import UUID_RE, Storage
 from pydantic import BaseModel, ConfigDict
 
-from insights_worker import audio, pipeline
+from insights_worker import audio, pipeline, quality
 
 log = logging.getLogger(__name__)
 FIRST_TONE_WAIT_S = 300.0  # jobs queued at start wait this long for the first model load
 _CALL_KEY = re.compile(rf"(\d{{4}}/\d\d/\d\d/({UUID_RE.pattern}))/metadata\.json")
 ATTEMPTS = 5
+QUALITY_WAIT_S = 2.0  # quality runs beside the analysis; publishing waits at most this for it
 
 
 class Job(BaseModel):
@@ -54,6 +55,7 @@ class Worker:
         self.retry_delay = retry_delay
         self.queue: asyncio.Queue[str] = asyncio.Queue()
         self._queued: set[str] = set()
+        self._background: set[asyncio.Task[None]] = set()
 
     def submit(self, uuid: str) -> None:
         if uuid not in self._queued:
@@ -95,14 +97,20 @@ class Worker:
             log.exception("tone model warm-up failed")
 
     async def process(self, uuid: str) -> None:
+        measuring: set[asyncio.Task[None]] = set()
         try:
-            prefix, result = await self._analyze(uuid)
+            prefix, meta, baseline = await self._load(uuid)
+            # Its own task: a failing or slow measure never fails or holds up the analysis.
+            measuring.add(asyncio.create_task(self._quality(uuid, prefix, baseline)))
+            result = await pipeline.analyze(meta, baseline)
             body = result.model_dump_json(indent=2).encode()
             await asyncio.to_thread(self.storage.put, f"{prefix}/insights.json", body)
         except Exception as exc:
             log.exception("analysis failed", extra={"call_uuid": uuid})
+            await self._settle(measuring)
             await self._event("insights_failed", uuid, {"reason": type(exc).__name__})
             return
+        await self._settle(measuring)  # the UI reloads once, on the event below
         # shortcut: if the api stays down past the retries the row stays "processing" until
         # another POST /jobs; persist a "published" marker if that ever matters.
         await self._send(
@@ -119,7 +127,22 @@ class Worker:
         await self._event("insights_ready", uuid, {})
         log.info("insights ready in %d ms", result.processing_ms, extra={"call_uuid": uuid})
 
-    async def _analyze(self, uuid: str) -> tuple[str, Insights]:
+    async def _quality(self, uuid: str, prefix: str, baseline: bytes) -> None:
+        try:
+            measured = await asyncio.to_thread(quality.measure, baseline)
+            body = measured.model_dump_json(indent=2).encode()
+            await asyncio.to_thread(self.storage.put, f"{prefix}/quality.json", body)
+        except Exception as exc:
+            log.warning("audio quality not measured: %s", type(exc).__name__, extra={"call_uuid": uuid})
+
+    async def _settle(self, measuring: set[asyncio.Task[None]]) -> None:
+        if measuring and not (await asyncio.wait(measuring, timeout=QUALITY_WAIT_S))[0]:
+            log.warning("audio quality still running; publishing without it")
+            self._background |= measuring  # keep a reference until it ends
+            for task in measuring:
+                task.add_done_callback(self._background.discard)
+
+    async def _load(self, uuid: str) -> tuple[str, Metadata, bytes]:
         for key in await asyncio.to_thread(self.storage.list, ""):
             if (m := _CALL_KEY.fullmatch(key)) and m[2] == uuid:
                 break
@@ -135,7 +158,7 @@ class Worker:
         if size > audio.MAX_BYTES:
             raise ValueError("recording too large")
         baseline = await asyncio.to_thread(self.storage.get, recording)
-        return prefix, await pipeline.analyze(meta, baseline)
+        return prefix, meta, baseline
 
     async def _event(self, type_: str, uuid: str, data: dict[str, Any]) -> None:
         event = Event.model_validate(
