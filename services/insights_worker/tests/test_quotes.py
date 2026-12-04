@@ -55,3 +55,11 @@ def test_turn_ids_with_leading_zeros_name_no_turn() -> None:
     assert (turn_index("t01", 2), turn_index("t1", 2), turn_index("t0", 2), turn_index("t2", 2)) == (
         None, 1, 0, None,
     )  # fmt: skip
+
+
+def test_an_apostrophe_inside_a_word_is_not_a_boundary() -> None:
+    texts = ["So you can't tell me, I'm 'fine'"]
+    for words in ("t tell me", "m 'fine'", "so you can"):
+        assert not check("t0", words, texts).ok, words
+    assert check("t0", "can't tell me", texts).ok and check("t0", "I'm 'fine'", texts).ok
+    assert check("t0", "is 'fine", ["it is 'fine' ok"]).ok  # a quote mark beside a space is a boundary

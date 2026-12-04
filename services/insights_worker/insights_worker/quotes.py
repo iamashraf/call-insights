@@ -30,8 +30,8 @@ def _why(turn_id: str, words: str, texts: Sequence[str]) -> str | None:
     turn = normalise(texts[index])
     if len(said.split()) == 1 and said != turn:
         return "one word is only a quote when it is the whole turn"
-    # Whole words only: "arged tw" is not a quote of "charged twice".
-    found = re.search(rf"(?<!\w){re.escape(said)}(?!\w)", turn)
+    # Whole words only: "arged tw" is not a quote of "charged twice", nor "t tell" of "can't tell".
+    found = re.search(rf"(?<!\w)(?<!\w'){re.escape(said)}(?!\w)(?!'\w)", turn)
     return None if found else "these words are not in that turn"
 
 
