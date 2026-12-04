@@ -70,7 +70,7 @@ export default function QualityPanel({ quality }: { quality: Quality | null }) {
               {legs.map((leg, i) => {
                 const value = leg && new Map(Object.entries(leg.stats)).get(key);
                 if (value === undefined || value === null) return <td key={i}>{UNAVAILABLE}</td>;
-                return <td key={i}>{needsCheck && !leg?.flaws_verified ? "unverified" : format(value)}</td>;
+                return <td key={i}>{needsCheck && !leg?.flaws_verified ? "not checked" : format(value)}</td>;
               })}
             </tr>
           ))}

@@ -78,14 +78,14 @@ describe("call quality", () => {
     expect(row(await panel(), "FreeSWITCH loss estimate")).toEqual(["0.00", "unavailable"]);
   });
 
-  it("marks flaws, loss and MOS unverified when they may be FreeSWITCH defaults", async () => {
+  it("marks flaws, loss and MOS not checked when they may be FreeSWITCH defaults", async () => {
     const perfect = leg({ in_flaw_total: 0, in_jitter_loss_rate: 0, in_mos: 4.5, in_media_packet_count: 40 }, false);
     fakeApi({ ...SESSION, [ONE]: detail({ quality: { ...QUALITY, network: { caller: perfect, agent: leg() } } }) });
     open(`/calls/${UUID}`);
     const q = await panel();
-    expect(row(q, "FreeSWITCH MOS estimate")).toEqual(["unverified", "4.48"]);
-    expect(row(q, "Lost or late packets (FreeSWITCH flaws)")).toEqual(["unverified", "7"]);
-    expect(row(q, "FreeSWITCH loss estimate")).toEqual(["unverified", "0.01"]);
+    expect(row(q, "FreeSWITCH MOS estimate")).toEqual(["not checked", "4.48"]);
+    expect(row(q, "Lost or late packets (FreeSWITCH flaws)")).toEqual(["not checked", "7"]);
+    expect(row(q, "FreeSWITCH loss estimate")).toEqual(["not checked", "0.01"]);
     expect(row(q, "Packets received")).toEqual(["40", "3240"]);
   });
 

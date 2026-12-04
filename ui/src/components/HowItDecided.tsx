@@ -1,6 +1,6 @@
 // One step's trace records. Prompts and replies are untrusted model input and output: text only.
-import type { Trace, TraceRecord } from "../api";
-import { label } from "../format";
+import type { Insights, Trace, TraceRecord } from "../api";
+import { clock, label } from "../format";
 import styles from "../styles.module.css";
 
 const tokens = (r: TraceRecord) =>
@@ -8,7 +8,18 @@ const tokens = (r: TraceRecord) =>
     ? "tokens not reported"
     : `${String(r.prompt_tokens ?? "?")} prompt tokens, ${String(r.reply_tokens ?? "?")} reply tokens`;
 
-export default function HowItDecided({ records }: { records: TraceRecord[] }) {
+const TURN_ID = /^t(0|[1-9][0-9]{0,5})$/; // as insights_worker/quotes.py writes them
+
+/** The turn a quote check names, as the transcript shows it; never the model's id. */
+function turnName(id: string, turns: Insights["turns"]): string {
+  const match = TURN_ID.exec(id);
+  const turn = match ? turns.at(Number(match[1])) : undefined;
+  if (!turn || !match) return "a turn not in this transcript";
+  return `${turn.speaker === "caller" ? "Caller" : "Agent"} at ${clock(turn.t)}`;
+}
+
+// turns: the transcript the records quote; empty for a failed analysis, whose transcript is not shown.
+export default function HowItDecided({ records, turns }: { records: TraceRecord[]; turns: Insights["turns"] }) {
   if (records.length === 0) return <p>No trace records for this step.</p>;
   return (
     <ol className={styles.records}>
@@ -22,7 +33,7 @@ export default function HowItDecided({ records }: { records: TraceRecord[] }) {
             <ul>
               {r.quote_checks.map((c, j) => (
                 <li key={j}>
-                  Quote check, turn {c.turn}: “{c.words}” {c.ok ? "found in that turn" : "not found"}
+                  Quote check, {turnName(c.turn, turns)}: “{c.words}” {c.ok ? "found in that turn" : "not found"}
                   {c.why && ` (${c.why})`}
                 </li>
               ))}
@@ -49,12 +60,12 @@ export default function HowItDecided({ records }: { records: TraceRecord[] }) {
 }
 
 /** A failed analysis: the whole failed trace, every step it reached. */
-export function FailedTrace({ trace, latest }: { trace: Trace; latest: boolean }) {
+export function FailedTrace({ trace, latest }: { trace: Trace | "error"; latest: boolean }) {
   return (
     <section className={styles.card} aria-labelledby="failed-trace">
       <h2 id="failed-trace">{latest ? "Why the latest analysis failed" : "Why the analysis failed"}</h2>
       {latest && <p>The results below are from the earlier analysis.</p>}
-      <HowItDecided records={trace.records} />
+      {trace === "error" ? <p>The trace could not be loaded.</p> : <HowItDecided records={trace.records} turns={[]} />}
     </section>
   );
 }

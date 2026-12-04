@@ -276,3 +276,6 @@ form.card {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.transcript li[data-quoted="false"] {
+  outline-style: dashed;
+}
