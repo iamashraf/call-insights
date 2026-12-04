@@ -209,6 +209,7 @@ export type Quote = z.infer<typeof quote>;
 export type Findings = z.infer<typeof findings>;
 export type Trace = z.infer<typeof trace>;
 export type TraceRecord = z.infer<typeof traceRecord>;
+export type TraceResponse = z.infer<typeof traceResponse>;
 export type Dashboard = z.infer<typeof dashboard>;
 export type CallFilter = {
   needs_review?: true;

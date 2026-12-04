@@ -190,3 +190,86 @@ form.card {
   font-size: 0.85rem;
   color: #555;
 }
+.report {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+.pane {
+  position: sticky;
+  top: 0;
+  max-height: 100vh;
+  overflow-y: auto;
+}
+.pane audio {
+  width: 100%;
+}
+@media (max-width: 899.98px) {
+  .report {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pane {
+    position: static;
+    max-height: none;
+  }
+}
+.findings {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+/* Evidence kinds differ by words and border style, not by colour alone. */
+.finding {
+  display: block;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  font: inherit;
+  background: #fff;
+  border: 1px solid #bbb;
+  border-left: 5px solid #1d4ed8;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.finding[aria-pressed="true"] {
+  outline: 3px solid #1a1a1a;
+  outline-offset: 1px;
+}
+.evidence {
+  display: block;
+  font-size: 0.85rem;
+}
+.quoted .evidence {
+  font-weight: 700;
+}
+.unsupported {
+  border-left: 5px dashed #b45309;
+}
+.unsupported .evidence {
+  font-style: italic;
+}
+.absent {
+  border-left: 5px double #616161;
+}
+.failed {
+  border-left: 5px dotted #8c1212;
+  background: #f6f6f6;
+}
+.failed .evidence {
+  text-decoration: underline wavy;
+}
+.transcript li[aria-current="true"] {
+  outline: 3px solid #1a1a1a;
+}
+.marker {
+  display: block;
+  font-size: 0.85rem;
+}
+.records pre {
+  max-height: 20rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

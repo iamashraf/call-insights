@@ -1,0 +1,49 @@
+// The finished call's transcript and player. Quoted turns of the selected finding carry
+// aria-current and a "Quoted line" marker, not only a colour.
+import type { RefObject } from "react";
+import { api, type Insights } from "../api";
+import { clock } from "../format";
+import styles from "../styles.module.css";
+import { seek } from "./CallView";
+import { SentimentChip, ToneTag } from "./Chips";
+
+type Props = {
+  uuid: string;
+  turns: Insights["turns"];
+  highlighted: Set<number>;
+  audioRef: RefObject<HTMLAudioElement | null>;
+};
+
+export const turnId = (i: number) => `turn-${String(i)}`;
+
+export default function TranscriptPane({ uuid, turns, highlighted, audioRef }: Props) {
+  return (
+    <section className={`${styles.card} ${styles.pane}`} aria-labelledby="transcript">
+      <h2 id="transcript">Transcript</h2>
+      <audio ref={audioRef} controls preload="metadata" src={api.audioUrl(uuid)} aria-label="Call recording">
+        Your browser cannot play audio.
+      </audio>
+      <ol className={styles.transcript}>
+        {turns.map((turn, i) => (
+          <li
+            key={i}
+            id={turnId(i)}
+            className={turn.speaker === "caller" ? styles.caller : styles.agent}
+            aria-current={highlighted.has(i) ? "true" : undefined}
+          >
+            {highlighted.has(i) && <strong className={styles.marker}>Quoted line</strong>}
+            <div>
+              <strong>{turn.speaker === "caller" ? "Caller" : "Agent"}</strong> {clock(turn.t)}{" "}
+              <SentimentChip value={turn.sentiment} /> <ToneTag tone={turn.tone} />
+            </div>
+            <p>{turn.text}</p>
+            <button type="button" onClick={() => { seek(audioRef.current, turn.t); }}>
+              Play from {clock(turn.t)}
+            </button>
+          </li>
+        ))}
+      </ol>
+      {turns.length === 0 && <p>Nothing transcribed.</p>}
+    </section>
+  );
+}

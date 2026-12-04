@@ -126,10 +126,10 @@ describe("call detail", () => {
   };
 
   it.each([
-    ["without findings", {}],
-    ["with null findings", { findings: null }],
-    ["with findings", { findings: v2 }],
-  ])("opens a call %s, with no summary and no outcome", async (_name, extra) => {
+    ["without findings", {}, "-"],
+    ["with null findings", { findings: null }, "-"],
+    ["with findings", { findings: v2 }, "The summary step failed."],
+  ])("opens a call %s, with no summary and no outcome", async (_name, extra, shown) => {
     fakeApi({
       ...SESSION,
       [ONE]: detail(
@@ -138,8 +138,8 @@ describe("call detail", () => {
       ),
     });
     open(`/calls/${UUID}`);
-    const summary = (await screen.findByRole("heading", { name: "Summary" })).closest("section") as HTMLElement;
-    expect(summary.querySelector("p")?.textContent).toBe("-");
+    const summary = (await screen.findByRole("heading", { name: "The model's summary" })).closest("section") as HTMLElement;
+    expect(summary.querySelector("p")?.textContent).toBe(shown);
     expect(screen.queryByText("Running words.")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
   });

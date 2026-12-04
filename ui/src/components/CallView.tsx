@@ -7,7 +7,7 @@ import { InProgress, SentimentChip, ToneTag } from "./Chips";
 import QualityPanel from "./QualityPanel";
 import Timeline from "./Timeline";
 
-function TonePanel({ insights }: { insights: Insights }) {
+export function TonePanel({ insights }: { insights: Insights }) {
   return (
     <section className={styles.card} aria-labelledby="tone">
       <h2 id="tone">Caller tone</h2>
@@ -36,21 +36,10 @@ function TonePanel({ insights }: { insights: Insights }) {
   );
 }
 
-export default function CallView({ detail }: { detail: CallDetail }) {
+/** Facts and status line, shared with CallReport. */
+export function CallHeader({ detail }: { detail: CallDetail }) {
   const { call, insights } = detail;
-  const audio = useRef<HTMLAudioElement>(null);
-  const turns = insights ? insights.turns : detail.live_turns;
   const running = call.status === "in_progress";
-  // Final results with an empty summary must not fall back to the running one.
-  const summary = insights ? insights.summary || "-" : (detail.summary ?? "No summary yet.");
-
-  const seek = (t: number) => {
-    const player = audio.current;
-    if (!player) return;
-    player.currentTime = t;
-    player.play().catch(() => {});
-  };
-
   return (
     <>
       <dl className={styles.facts}>
@@ -81,6 +70,27 @@ export default function CallView({ detail }: { detail: CallDetail }) {
         {call.status === "processing" && "Analyzing the recording…"}
         {call.status === "failed" && "Analysis failed. Showing what was heard during the call."}
       </p>
+    </>
+  );
+}
+
+export function seek(player: HTMLAudioElement | null, t: number) {
+  if (!player) return;
+  player.currentTime = t;
+  player.play().catch(() => {});
+}
+
+export default function CallView({ detail }: { detail: CallDetail }) {
+  const { call, insights } = detail;
+  const audio = useRef<HTMLAudioElement>(null);
+  const turns = insights ? insights.turns : detail.live_turns;
+  const running = call.status === "in_progress";
+  // Final results with an empty summary must not fall back to the running one.
+  const summary = insights ? insights.summary || "-" : (detail.summary ?? "No summary yet.");
+
+  return (
+    <>
+      <CallHeader detail={detail} />
 
       <section className={styles.card} aria-labelledby="summary">
         <h2 id="summary">{insights ? "Summary" : "Running summary"}</h2>
@@ -125,7 +135,7 @@ export default function CallView({ detail }: { detail: CallDetail }) {
               </div>
               <p>{turn.text}</p>
               {!running && (
-                <button type="button" onClick={() => { seek(turn.t); }}>
+                <button type="button" onClick={() => { seek(audio.current, turn.t); }}>
                   Play from {clock(turn.t)}
                 </button>
               )}
