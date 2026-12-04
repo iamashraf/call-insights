@@ -50,7 +50,9 @@ export function fakeApi(routes: Record<string, unknown>): Request[] {
       body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
     });
     const key = `${method} ${url}`;
-    const route = key in routes ? routes[key] : [404, { detail: "not found" }];
+    // The overview asks for its numbers on every visit to "/", so tests that are about something else get them for free.
+    const fallback = key === "GET /api/dashboard" ? dashboard() : [404, { detail: "not found" }];
+    const route = key in routes ? routes[key] : fallback;
     // A route may be a promise, to answer requests out of order.
     return Promise.resolve(route).then((answer: unknown) => {
       const [status, body]: unknown[] =
@@ -73,6 +75,9 @@ export const call = (over: object = {}) => ({
   overall_sentiment: -0.6,
   dominant_tone: "angry",
   summary_short: "Refund issued.",
+  reason_category: "billing",
+  needs_review: false,
+  analysis_version: 2,
   ...over,
 });
 
@@ -111,5 +116,27 @@ export const detail = (over: object = {}, callOver: object = {}) => ({
   insights,
   live_turns: [],
   summary: null,
+  ...over,
+});
+
+export const dashboard = (over: object = {}) => ({
+  calls: 24,
+  needs_review: 5,
+  resolved_share: 0.708,
+  outcomes_known: 24,
+  average_sentiment: -0.12,
+  sentiment_calls: 21,
+  not_categorised: 3,
+  unknown_outcomes: 1,
+  reasons: [
+    { key: "billing", count: 9, unsupported: 2 },
+    { key: "account_access", count: 1, unsupported: 0 },
+  ],
+  outcomes: [{ key: "resolved", count: 17, unsupported: 0 }],
+  sentiment_by_day: [{ day: "2026-12-02", average: -0.25, calls: 3 }],
+  scorecard: [
+    { item: "identity", label: "Identity checked", passed: 8, missed: 2, unsupported: 1, rate: 0.8 },
+    { item: "empathy", label: "Empathy shown", passed: 0, missed: 0, unsupported: 0, rate: null },
+  ],
   ...over,
 });

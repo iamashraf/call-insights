@@ -2,13 +2,13 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router";
 import { api, setLoggedOutHandler } from "./api";
 import styles from "./styles.module.css";
-import CallsList from "./views/CallsList";
 import Login from "./views/Login";
 import NotFound from "./views/NotFound";
 import Scenarios from "./views/Scenarios";
 
-// The chart library is only needed on call pages.
+// Pages with charts load the chart library only when they are opened.
 const CallPage = lazy(() => import("./views/CallPage"));
+const Dashboard = lazy(() => import("./views/Dashboard"));
 
 export function App() {
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
@@ -51,7 +51,7 @@ export function App() {
       <header className={styles.header}>
         <nav aria-label="Main">
           <NavLink to="/" end>
-            Calls
+            Overview
           </NavLink>
           <NavLink to="/scenarios">Scenarios</NavLink>
         </nav>
@@ -63,7 +63,7 @@ export function App() {
       <main id="content" className={styles.main}>
         <Suspense fallback={<p>Loading…</p>}>
           <Routes>
-            <Route path="/" element={<CallsList />} />
+            <Route path="/" element={<Dashboard />} />
             <Route path="/calls/:uuid" element={<CallPage />} />
             <Route path="/live/:uuid" element={<CallPage live />} />
             <Route path="/scenarios" element={<Scenarios />} />
