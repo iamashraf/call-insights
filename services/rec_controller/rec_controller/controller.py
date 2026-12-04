@@ -39,6 +39,10 @@ RTP_STATS = (
     "in_largest_jb_size", "in_jitter_min_variance", "in_jitter_max_variance", "in_jitter_loss_rate",
     "in_jitter_burst_rate", "in_mean_interval", "in_flaw_total", "in_quality_percentage", "in_mos",
 )  # fmt: skip
+# Received packets x mean interval must cover this share of the answered time before a flawless
+# stream is believed: FreeSWITCH zeroes flaws when they pass the received count, and R and MOS keep
+# 100 and 4.5 until check_jitter runs (switch_rtp.c do_mos, switch_rtp_create).
+MIN_COVERAGE = 0.9
 _NUMBER = re.compile(r"[0-9]{1,20}(\.[0-9]{1,6})?", re.ASCII)
 
 
@@ -118,6 +122,22 @@ def parse_rtp(event: dict[str, Any]) -> dict[str, float] | None:
         if isinstance(value, str) and _NUMBER.fullmatch(value):
             found[name] = float(value)
     return found if found.get("in_media_packet_count") else None
+
+
+def _answered_s(event: dict[str, Any]) -> float | None:
+    answered, ended = _time(event, "Caller-Channel-Answered-Time"), _time(event, "Caller-Channel-Hangup-Time")
+    return round((ended - answered).total_seconds(), 3) if answered and ended and ended > answered else None
+
+
+def flaws_verified(stats: dict[str, float], answered_s: float | None) -> bool:
+    """False when flaw_total, quality and MOS may be FreeSWITCH's defaults rather than measured."""
+    flaws, quality = stats.get("in_flaw_total"), stats.get("in_quality_percentage")
+    if flaws is None or quality is None:
+        return False
+    if flaws > 0 or quality < 100:
+        return True  # something was counted, so check_jitter ran
+    covered = stats.get("in_media_packet_count", 0) * stats.get("in_mean_interval", 0) / 1000
+    return answered_s is not None and covered >= MIN_COVERAGE * answered_s
 
 
 def _open_recording(path: Path) -> BinaryIO | None:
@@ -231,8 +251,11 @@ class Controller:
             uuid, side = str(event.get("variable_originator", "")), "agent"
             folder = self._folders.get(uuid, "") if event.get("Call-Direction") == "outbound" else ""
         stats = parse_rtp(event)
-        if folder and stats:
-            data = json.dumps(stats).encode()
+        answered = _answered_s(event)
+        # an unanswered leg is not part of the call, and must not create a call folder
+        if folder and stats and answered:
+            verified = flaws_verified(stats, answered)
+            data = json.dumps({"stats": stats, "answered_s": answered, "flaws_verified": verified}).encode()
             self._spawn(uuid, asyncio.to_thread(self.storage.put, f"{folder}/rtp-{side}.json", data))
 
     async def _post(self, kind: str, uuid: str, data: dict[str, Any]) -> None:

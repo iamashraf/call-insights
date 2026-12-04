@@ -23,7 +23,7 @@ from api.scenario_client import runner
 from fastapi.testclient import TestClient
 from insights import clients, tone, vad
 from insights.redact import redact
-from insights.schemas import AudioQuality, Event, Insights, Metadata, RtpStatName, RtpStats, TapStats
+from insights.schemas import AudioQuality, Event, Insights, LegRtp, Metadata, RtpStatName, TapStats
 from insights.storage import LocalStorage, call_prefix
 from insights.vad import Segmenter
 from insights_worker.app import Worker, create_app
@@ -66,7 +66,7 @@ class Stack:
                 storage=self.storage,
                 call_prefix=call_prefix,
                 parse_insights=lambda raw: Insights.model_validate_json(raw).model_dump(mode="json"),
-                parse_rtp=lambda raw: dict(RtpStats.validate_json(raw).items()),
+                parse_rtp=lambda raw: LegRtp.model_validate_json(raw).model_dump(mode="json"),
                 parse_quality=lambda raw: AudioQuality.model_validate_json(raw).model_dump(mode="json"),
                 redact=redact,
                 run_scenario=run_scenario,
@@ -344,6 +344,8 @@ def test_quality_flows_from_freeswitch_and_the_recording_to_the_api(
         "Unique-ID": str(uuid.uuid4()),
         "Call-Direction": "outbound",
         "variable_originator": UUID,
+        "Caller-Channel-Answered-Time": esl_event("x")["Caller-Channel-Answered-Time"],
+        "Caller-Channel-Hangup-Time": esl_event("CHANNEL_HANGUP_COMPLETE")["Caller-Channel-Hangup-Time"],
         **rtp,
         "variable_rtp_audio_in_mos": "4.10",
     }
@@ -351,8 +353,10 @@ def test_quality_flows_from_freeswitch_and_the_recording_to_the_api(
 
     quality, _ = stack.detail()
     network, audio = quality["quality"]["network"], quality["quality"]["audio"]
-    assert network["caller"] == dict.fromkeys(RTP_STATS, 12.5)
-    assert network["agent"] == dict.fromkeys(RTP_STATS, 12.5) | {"in_mos": 4.1}
+    assert network["caller"] == {
+        "stats": dict.fromkeys(RTP_STATS, 12.5), "answered_s": 20.0, "flaws_verified": True,
+    }  # fmt: skip
+    assert network["agent"]["stats"] == dict.fromkeys(RTP_STATS, 12.5) | {"in_mos": 4.1}
     assert audio == AudioQuality.model_validate_json(stack.storage.get(f"{PREFIX}/quality.json")).model_dump(
         mode="json"
     )

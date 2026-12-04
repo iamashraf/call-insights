@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from insights.storage import UUID_RE
 
@@ -166,7 +166,15 @@ RtpStatName = Literal[
     "in_largest_jb_size", "in_jitter_min_variance", "in_jitter_max_variance", "in_jitter_loss_rate",
     "in_jitter_burst_rate", "in_mean_interval", "in_flaw_total", "in_quality_percentage", "in_mos",
 ]  # fmt: skip
-RtpStats = TypeAdapter(dict[RtpStatName, Annotated[float, Field(ge=0, allow_inf_nan=False)]])
+RtpStats = dict[RtpStatName, Annotated[float, Field(ge=0)]]
+
+
+class LegRtp(_Model):
+    """rtp-<caller|agent>.json. flaws_verified false: flaws, quality and MOS may be FreeSWITCH defaults."""
+
+    stats: RtpStats
+    answered_s: Seconds
+    flaws_verified: StrictBool
 
 
 class _CallStarted(_Model):

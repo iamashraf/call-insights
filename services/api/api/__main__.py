@@ -10,7 +10,7 @@ import httpx
 import uvicorn
 from insights.logging import setup
 from insights.redact import redact
-from insights.schemas import AudioQuality, Insights, RtpStats
+from insights.schemas import AudioQuality, Insights, LegRtp
 from insights.storage import LocalStorage, call_prefix
 from insights.tls import client_context
 
@@ -55,7 +55,7 @@ def main() -> None:
             storage=LocalStorage(data),
             call_prefix=call_prefix,
             parse_insights=parse_insights,
-            parse_rtp=lambda raw: dict(RtpStats.validate_json(raw).items()),
+            parse_rtp=lambda raw: LegRtp.model_validate_json(raw).model_dump(mode="json"),
             parse_quality=lambda raw: AudioQuality.model_validate_json(raw).model_dump(mode="json"),
             redact=redact,  # honours PII_REDACTION itself
             run_scenario=runner(

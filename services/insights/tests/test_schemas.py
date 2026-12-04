@@ -1,7 +1,7 @@
 from typing import Any
 
 import pytest
-from insights.schemas import AudioQuality, Event, Insights, Metadata, RtpStats, Scenario, TapStats
+from insights.schemas import AudioQuality, Event, Insights, LegRtp, Metadata, Scenario, TapStats
 from pydantic import ValidationError
 
 UUID = "0b0f2c9e-6a57-4f1e-9c55-1f0a6f0d9a11"
@@ -131,8 +131,22 @@ def test_scenario_rejects_unsafe_id_and_voice() -> None:
     ],
 )
 def test_rtp_stats_reject_what_freeswitch_never_writes(raw: bytes) -> None:
+    LegRtp.model_validate_json(b'{"stats": {"in_mos": 4.2}, "answered_s": 60, "flaws_verified": true}')
     with pytest.raises(ValidationError):
-        RtpStats.validate_json(raw)
+        LegRtp.model_validate_json(b'{"stats": ' + raw + b', "answered_s": 60, "flaws_verified": true}')
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"stats": {}, "answered_s": 60}',  # unverified must be said, not assumed
+        b'{"stats": {}, "answered_s": -1, "flaws_verified": false}',
+        b'{"stats": {}, "answered_s": 60, "flaws_verified": "yes"}',
+    ],
+)
+def test_leg_rtp_needs_its_verification(raw: bytes) -> None:
+    with pytest.raises(ValidationError):
+        LegRtp.model_validate_json(raw)
 
 
 def test_audio_quality_rejects_non_finite_and_unknown() -> None:

@@ -591,14 +591,21 @@ def agent_hangup(**over: str) -> dict[str, Any]:
         "Unique-ID": AGENT_LEG,
         "Call-Direction": "outbound",
         "variable_originator": UUID,
+        "Caller-Channel-Answered-Time": str(ANSWERED + 10_000000),
+        "Caller-Channel-Hangup-Time": str(ANSWERED + 70_000000),  # 60 s answered
         **rtp_vars(),
         **over,
     }
 
 
-def stats(w: World, leg: str) -> Any:
+def leg_file(w: World, leg: str) -> Any:
     path = w.storage.path(f"{PREFIX}/rtp-{leg}.json")
     return json.loads(path.read_bytes()) if path.is_file() else None
+
+
+def stats(w: World, leg: str) -> Any:
+    found = leg_file(w, leg)
+    return found and found["stats"]
 
 
 @pytest.mark.parametrize("agent_first", [True, False])
@@ -614,8 +621,10 @@ def test_rtp_stats_are_kept_per_leg_in_either_order(tmp_path: Path, agent_first:
         if not agent_first:
             await w.controller.handle(agent_hangup())
             await w.controller.drain()
-        assert stats(w, "caller") == RTP_PARSED | {"in_mos": 3.9}
-        assert stats(w, "agent") == RTP_PARSED
+        assert leg_file(w, "caller") == {
+            "stats": RTP_PARSED | {"in_mos": 3.9}, "answered_s": 65.0, "flaws_verified": True,
+        }  # fmt: skip
+        assert leg_file(w, "agent") == {"stats": RTP_PARSED, "answered_s": 60.0, "flaws_verified": True}
         assert "rtp" not in json.dumps(w.metadata())  # metadata.json is unchanged
         assert w.jobs == [UUID]
 
@@ -681,5 +690,55 @@ def test_agent_leg_of_another_call_is_ignored(tmp_path: Path, over: dict[str, st
         await w.controller.drain()
         assert stats(w, "agent") is None
         assert w.storage.list("") == [f"pending/{UUID}.json"]
+
+    run(tmp_path, scenario)
+
+
+PERFECT = RTP | {"in_flaw_total": "0", "in_quality_percentage": "100.00", "in_mos": "4.50"}
+
+
+@pytest.mark.parametrize(
+    ("values", "verified"),
+    [
+        (PERFECT, True),  # 3240 x 20.01 ms covers the 65 s answered
+        (PERFECT | {"in_media_packet_count": "500"}, False),  # most of the call is missing
+        (PERFECT | {"in_mean_interval": "0.00"}, False),  # check_jitter never ran: defaults
+        (RTP, True),  # flaws were counted, so they are not the defaults
+        ({k: v for k, v in PERFECT.items() if k != "in_flaw_total"}, False),
+    ],
+)
+def test_perfect_looking_stats_are_verified_against_the_answered_time(
+    tmp_path: Path, values: dict[str, str], verified: bool
+) -> None:
+    """FreeSWITCH zeroes flaws when they pass the received count, and R/MOS keep 100/4.5 until
+    check_jitter runs (v1.11.4 switch_rtp.c do_mos, switch_rtp_create)."""
+
+    async def scenario(w: World) -> None:
+        w.record()
+        await w.controller.handle(event("CHANNEL_ANSWER"))
+        await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE", **rtp_vars(values)))
+        await w.controller.drain()
+        assert leg_file(w, "caller")["flaws_verified"] is verified
+
+    run(tmp_path, scenario)
+
+
+def test_agent_who_never_answered_has_no_stats(tmp_path: Path) -> None:
+    async def scenario(w: World) -> None:
+        await w.controller.handle(event("CHANNEL_ANSWER"))
+        await w.controller.handle(agent_hangup(**{"Caller-Channel-Answered-Time": "0"}))
+        await w.controller.drain()
+        assert leg_file(w, "agent") is None
+
+    run(tmp_path, scenario)
+
+
+def test_unanswered_call_gets_no_call_folder(tmp_path: Path) -> None:
+    async def scenario(w: World) -> None:
+        unanswered = {"Caller-Channel-Answered-Time": "0", **rtp_vars()}
+        await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE", **unanswered))
+        await w.controller.drain()
+        assert not any("rtp-" in k for k in w.storage.list(""))
+        assert w.storage.list("2025/") == []
 
     run(tmp_path, scenario)
