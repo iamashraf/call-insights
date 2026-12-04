@@ -269,15 +269,17 @@ export default function Dashboard() {
             analysed since this change.
           </p>
           <Charts data={data} {...pick} />
-          <p>
-            <span role="status">{describe(filter, data)}</span>{" "}
-            {query && (
-              <button type="button" onClick={() => { show({}); }}>
-                Clear
-              </button>
-            )}
-          </p>
         </>
+      )}
+      {!empty && (data || query) && (
+        <p>
+          <span role="status">{describe(filter, data)}</span>{" "}
+          {query && (
+            <button type="button" onClick={() => { show({}); }}>
+              Clear
+            </button>
+          )}
+        </p>
       )}
       <CallsList filter={filter} hidden={empty} onChange={() => { load(true); }} />
     </>

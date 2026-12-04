@@ -177,6 +177,13 @@ describe("overview", () => {
     expect(seen.filter((r) => r.url === "/api/dashboard").map((r) => r.headers["X-Auto-Request"])).toEqual([undefined, "1"]);
   });
 
+  it("can still clear a linked filter when the numbers cannot be loaded", async () => {
+    fakeApi({ ...SESSION, [DASH]: [500, {}], [LIST]: [call()], [`${LIST}&reason=billing`]: [] });
+    open("/?reason=billing");
+    await userEvent.click(await button("Clear"));
+    await screen.findByText("Refund issued.");
+  });
+
   it("still lists calls when the numbers cannot be loaded", async () => {
     fakeApi({ ...SESSION, [LIST]: [call()], [DASH]: [500, {}] });
     open();
