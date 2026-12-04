@@ -9,6 +9,7 @@ from pydantic import BaseModel, ValidationError
 from insights import tls
 from insights.redact import redact
 
+NUM_CTX = 8192
 _HOST = "https://host.containers.internal:9443"
 _RETRY = "The previous reply did not match the schema. Reply again with only JSON that matches it."
 
@@ -29,10 +30,18 @@ class _Message(BaseModel):
 
 class _Chat(BaseModel):
     message: _Message
+    prompt_eval_count: int | None = None
+    eval_count: int | None = None
+
+
+class ChatReply(BaseModel):
+    content: str
+    prompt_tokens: int | None
+    reply_tokens: int | None
 
 
 class LLMOutputError(Exception):
-    """The model's reply failed schema validation twice. Carries no model output."""
+    """The model's reply was unusable. Carries no model output."""
 
 
 def _http() -> httpx.AsyncClient:
@@ -67,22 +76,38 @@ async def transcribe(wav_bytes: bytes, *, redacted: bool = True) -> list[Segment
     return segments
 
 
-async def chat_json[T: BaseModel](messages: list[dict[str, str]], schema: type[T]) -> T:
-    """Ollama /api/chat with `schema` as the structured-output format; one retry on bad output."""
+async def chat(messages: list[dict[str, str]], schema: type[BaseModel]) -> ChatReply:
+    """One Ollama /api/chat call with `schema` as the output format. `content` is not validated."""
     url = _url("OLLAMA_URL", f"{_HOST}/ollama", "/api/chat")
     body: dict[str, Any] = {
         "model": os.environ["OLLAMA_MODEL"],
+        "messages": messages,
         "format": schema.model_json_schema(),
         "stream": False,
-        "options": {"temperature": 0, "num_ctx": 8192},
+        "options": {"temperature": 0, "num_ctx": NUM_CTX},
     }
     async with _http() as http:
-        for extra in ([], [{"role": "user", "content": _RETRY}]):
-            resp = await http.post(url, json=body | {"messages": [*messages, *extra]})
-            resp.raise_for_status()
-            try:
-                content = _Chat.model_validate_json(resp.content).message.content
-                return schema.model_validate_json(content)
-            except ValidationError:
-                pass  # the error quotes model output, so it is neither logged nor chained
+        resp = await http.post(url, json=body)
+        resp.raise_for_status()
+    try:
+        envelope = _Chat.model_validate_json(resp.content)
+    except ValidationError:
+        pass  # the error quotes model output, so it is neither logged nor chained
+    else:
+        return ChatReply(
+            content=envelope.message.content,
+            prompt_tokens=envelope.prompt_eval_count,
+            reply_tokens=envelope.eval_count,
+        )
+    raise LLMOutputError("invalid reply from Ollama")
+
+
+async def chat_json[T: BaseModel](messages: list[dict[str, str]], schema: type[T]) -> T:
+    """`chat` plus validation against `schema`; one retry on bad output."""
+    for extra in ([], [{"role": "user", "content": _RETRY}]):
+        try:
+            reply = await chat([*messages, *extra], schema)
+            return schema.model_validate_json(reply.content)
+        except (ValidationError, LLMOutputError):
+            pass  # the error quotes model output, so it is neither logged nor chained
     raise LLMOutputError(f"invalid {schema.__name__} after retry")
