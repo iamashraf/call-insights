@@ -44,6 +44,10 @@ def _short(summary: str) -> str:
     return first if len(first) <= 160 else first[:157] + "..."
 
 
+class TraceError(Exception):
+    """The trace could not be built. Carries nothing from the cause."""
+
+
 def _publish_body(result: Insights, prefix: str) -> dict[str, Any]:
     """The PUT /internal/calls/{uuid} body."""
     findings = cast(Findings, result.findings)  # analyze always sets it
@@ -126,9 +130,7 @@ class Worker:
             result = await pipeline.analyze(meta, baseline, trace)
             body = result.model_dump_json(indent=2).encode()
             publish = _publish_body(result, prefix)  # before any write: nothing after them may raise
-            # Trace first: a ready call has its trace, and a crash in between reruns the job.
-            await self._write_trace(f"{prefix}/trace.json", trace, "ready")
-            await asyncio.to_thread(self.storage.put, f"{prefix}/insights.json", body)
+            await self._write_results(prefix, trace, body)
         except Exception as exc:
             log.exception("analysis failed", extra={"call_uuid": uuid})
             if prefix:  # earlier results and their trace stay as they are
@@ -146,8 +148,32 @@ class Worker:
         await self._event("insights_ready", uuid, {})
         log.info("insights ready in %d ms", result.processing_ms, extra={"call_uuid": uuid})
 
+    async def _write_results(self, prefix: str, trace: TraceLog, insights: bytes) -> None:
+        """trace.json first: a ready call has its trace, and a first run that crashes in between reruns."""
+        key = f"{prefix}/trace.json"
+        path = self.storage.path(key)
+        previous = await asyncio.to_thread(self.storage.get, key) if path.exists() else None
+        await self._write_trace(key, trace, "ready")
+        try:
+            await asyncio.to_thread(self.storage.put, f"{prefix}/insights.json", insights)
+        except Exception:
+            # Old results must not sit beside this run's trace.
+            try:
+                if previous is None:
+                    await asyncio.to_thread(path.unlink, missing_ok=True)
+                else:
+                    await asyncio.to_thread(self.storage.put, key, previous)
+            except Exception as e:
+                log.error("earlier trace not restored: %s", type(e).__name__)
+            raise
+
     async def _write_trace(self, key: str, trace: TraceLog, result: Literal["ready", "failed"]) -> None:
-        body = trace.build(result).model_dump_json(indent=2).encode()
+        try:
+            body = trace.build(result).model_dump_json(indent=2).encode()
+        except Exception as e:
+            # A pydantic message quotes trace text: log the class only, and drop the chained cause.
+            log.error("trace not built: %s", type(e).__name__, extra={"call_uuid": trace.call_uuid})
+            raise TraceError from None
         await asyncio.to_thread(self.storage.put, key, body)
 
     async def _quality(self, uuid: str, prefix: str, baseline: bytes) -> None:

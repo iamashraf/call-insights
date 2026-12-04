@@ -884,3 +884,44 @@ def test_failed_summary_and_outcome_still_publish(tmp_path: Path, fakes: Fakes) 
     body = api.requests[0][2]
     assert (body["summary_short"], body["outcome"], body["outcome_evidence"]) == ("", None, "failed")
     assert api.requests[1][2]["type"] == "insights_ready"
+
+
+@pytest.mark.parametrize("earlier_run", [True, False])
+def test_failed_insights_write_puts_the_earlier_trace_back(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, earlier_run: bool
+) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    if earlier_run:
+        asyncio.run(w.process(UUID))
+    names = ("trace.json", "insights.json")
+    before = {n: w.storage.get(f"{PREFIX}/{n}") for n in names if earlier_run}
+    real_put = w.storage.put
+
+    def put(key: str, data: bytes) -> None:
+        if key.endswith("/insights.json"):
+            raise OSError("disk full")
+        real_put(key, data)
+
+    monkeypatch.setattr(w.storage, "put", put)
+    asyncio.run(w.process(UUID))
+    after = {n: w.storage.get(f"{PREFIX}/{n}") for n in names if w.storage.path(f"{PREFIX}/{n}").exists()}
+    assert after == before
+    assert api.requests[-1][2]["data"] == {"reason": "OSError"}
+    assert _trace(w, "trace-failed.json").result == "failed"
+
+
+def test_trace_build_error_is_logged_without_its_message(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def build(self: TraceLog, result: str) -> Trace:
+        raise ValueError("secret words")
+
+    monkeypatch.setattr(TraceLog, "build", build)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    assert [r[2]["data"] for r in api.requests] == [{"reason": "TraceError"}]
+    assert "trace not built: ValueError" in caplog.text and "secret words" not in caplog.text

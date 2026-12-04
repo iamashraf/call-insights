@@ -265,6 +265,27 @@ def test_put_without_new_fields_still_works(env: Any) -> None:
     assert (call["status"], call["analysis_version"], call["needs_review"]) == ("ready", 1, None)
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"analysis_version": 3},
+        {"reason_category": "weather"},
+        {"reason_evidence": "verified"},
+        {"outcome_evidence": "verified"},
+        {"needs_review": ["bored"]},
+        {"needs_review": ["sentiment_worsened"] * 8},
+        {"scorecard": {"Bad Id": {"answer": "yes", "evidence": "quoted"}}},
+        {"scorecard": {"a" * 41: {"answer": "yes", "evidence": "quoted"}}},
+        {"scorecard": {f"item_{chr(97 + i)}": {"answer": None, "evidence": "failed"} for i in range(21)}},
+        {"scorecard": {"identity_checked": {"answer": "maybe", "evidence": "quoted"}}},
+        {"scorecard": {"identity_checked": {"answer": "yes"}}},
+        {"trajectory": "sideways"},
+    ],
+)
+def test_out_of_bounds_new_put_fields_are_422(env: Any, bad: dict[str, Any]) -> None:
+    assert env.put(**bad) == 422
+
+
 def test_calls_filter_by_reason_review_day_and_scorecard(env: Any) -> None:
     env.login()
     env.start()
