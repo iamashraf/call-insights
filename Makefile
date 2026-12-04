@@ -79,6 +79,7 @@ test-infra:
 	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
 	$(RUN) --network none $(SRC) --entrypoint sh localhost/call-insights-kamailio tests/e2e/test_kamailio_provision.sh
 	sh tests/e2e/test_host_check.sh
+	sh tests/e2e/test_pki_guard.sh
 	$(RUN) --network none $(SRC) docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
 	  sh tests/e2e/test_freeswitch_entrypoint.sh
 	PODMAN="$(PODMAN)" PROXY_IMG=$(NGINX_IMG) UV_IMG=$(UV_IMG) sh tests/e2e/test_host_proxy.sh

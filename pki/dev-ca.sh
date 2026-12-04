@@ -5,6 +5,7 @@
 # gitignored secrets/ folder with mode 600.
 # usage: pki/dev-ca.sh            issue certs that are missing
 #        pki/dev-ca.sh --rotate   reissue every service cert (the CA stays)
+# PKI_NEW_CA=1 allows replacing the shared CA when secrets/pki/ca.key is missing.
 set -eu
 cd "$(dirname "$0")/.."
 PODMAN=${PODMAN:-podman}
@@ -12,6 +13,23 @@ IMG=localhost/call-insights-pki
 : "${HOST_LAN_IP:?set HOST_LAN_IP in .env}"
 lan="IP:$HOST_LAN_IP,IP:127.0.0.1,DNS:localhost"
 SERVICES="kamailio:$lan freeswitch tap-receiver insights-worker api ui:$lan rec-controller scenario-runner host-proxy:DNS:host.containers.internal"
+
+# The podman secrets are shared by every checkout on the machine, ca.key is not.
+if [ ! -s secrets/pki/ca.key ] && [ "${PKI_NEW_CA:-}" != 1 ]; then
+  names=$($PODMAN secret ls --format '{{.Name}}') # a podman error stops here, not read as "no CA"
+  if printf '%s\n' "$names" | grep -qx call_insights_ca_crt; then
+    cat >&2 <<MSG
+pki: stopped, nothing changed.
+podman already has the call_insights_ca_crt secret, but $PWD/secrets/pki/ca.key is missing.
+Another checkout probably created that CA. A new one would replace it and break that checkout.
+ - To reuse it, copy that checkout's whole secrets directory here:
+     cp -Rp /path/to/other/checkout/secrets/. $PWD/secrets
+ - To replace the CA for every checkout on purpose:
+     make pki PKI_NEW_CA=1
+MSG
+    exit 1
+  fi
+fi
 
 rotate=0
 [ "${1:-}" = --rotate ] && rotate=1
