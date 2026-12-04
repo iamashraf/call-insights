@@ -54,11 +54,38 @@ const insights = z.object({
   turns: z.array(liveTurn.omit({ turn_id: true })),
 });
 
+// FreeSWITCH rtp_audio_in_* stats of one leg; null when unavailable.
+const rtpStats = nullable(z.record(z.string(), z.number()));
+const channelQuality = z.object({
+  speech_s: z.number(),
+  speech_level_dbfs: nullable(z.number()),
+  peak_dbfs: nullable(z.number()),
+  noise_floor_dbfs: nullable(z.number()),
+  clipped_samples: z.number(),
+  clipped_share: nullable(z.number()),
+  flags: z.array(z.string()),
+});
+const quality = z.object({
+  network: z.object({ caller: rtpStats, agent: rtpStats }),
+  audio: nullable(
+    z.object({
+      caller: channelQuality,
+      agent: channelQuality,
+      long_silences: z.array(z.object({ t: z.number(), len_s: z.number() })),
+      long_silence_s: z.number(),
+      talk_over_count: z.number(),
+      talk_over_s: z.number(),
+    }),
+  ),
+});
+
 const callDetail = z.object({
   call: callItem,
   insights: nullable(insights),
   live_turns: z.array(liveTurn),
   summary: nullable(z.string()),
+  // Bad quality data must not cost the rest of the call: it becomes "unavailable".
+  quality: nullable(quality).catch(null),
 });
 
 const scenario = z.object({
@@ -105,6 +132,8 @@ export type CallItem = z.infer<typeof callItem>;
 export type Turn = z.infer<typeof liveTurn>;
 export type Insights = z.infer<typeof insights>;
 export type CallDetail = z.infer<typeof callDetail>;
+export type Quality = z.infer<typeof quality>;
+export type ChannelQuality = z.infer<typeof channelQuality>;
 export type Scenario = z.infer<typeof scenario>;
 export type LiveEvent = z.infer<typeof liveEvent>;
 

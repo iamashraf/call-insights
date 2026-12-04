@@ -4,6 +4,7 @@ import { api, type CallDetail, type Insights } from "../api";
 import { clock, sourceName, when } from "../format";
 import styles from "../styles.module.css";
 import { InProgress, SentimentChip, ToneTag } from "./Chips";
+import QualityPanel from "./QualityPanel";
 import Timeline from "./Timeline";
 
 function TonePanel({ insights }: { insights: Insights }) {
@@ -100,6 +101,7 @@ export default function CallView({ detail }: { detail: CallDetail }) {
 
       <Timeline turns={turns} moments={insights?.key_moments ?? []} />
       {insights && <TonePanel insights={insights} />}
+      {!running && <QualityPanel quality={detail.quality} />}
 
       {!running && (
         <section className={styles.card} aria-labelledby="recording">
