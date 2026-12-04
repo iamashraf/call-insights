@@ -31,6 +31,15 @@ MAX_RECORDED = 256  # in metadata.json and events
 MAX_TRACKED = 1000  # entries whose hangup was missed are evicted oldest first
 JOB_ATTEMPTS = 5
 PENDING = "pending"  # DATA_DIR/pending/<uuid>.json: answered calls not yet completed
+# What FreeSWITCH received on a leg, set just before CHANNEL_HANGUP_COMPLETE as rtp_audio_<name>
+# (v1.11.4 switch_core_media.c set_stats: "%zu" counts, "%0.2f" for the rest).
+RTP_STATS = (
+    "in_raw_bytes", "in_media_bytes", "in_packet_count", "in_media_packet_count", "in_skip_packet_count",
+    "in_jitter_packet_count", "in_dtmf_packet_count", "in_cng_packet_count", "in_flush_packet_count",
+    "in_largest_jb_size", "in_jitter_min_variance", "in_jitter_max_variance", "in_jitter_loss_rate",
+    "in_jitter_burst_rate", "in_mean_interval", "in_flaw_total", "in_quality_percentage", "in_mos",
+)  # fmt: skip
+_NUMBER = re.compile(r"[0-9]{1,20}(\.[0-9]{1,6})?", re.ASCII)
 
 
 class Storage(Protocol):
@@ -101,6 +110,16 @@ def parse_leg(event: dict[str, Any]) -> Leg | None:
     )
 
 
+def parse_rtp(event: dict[str, Any]) -> dict[str, float] | None:
+    """A leg's received-audio stats, or None when it received no media (R and MOS keep defaults then)."""
+    found: dict[str, float] = {}
+    for name in RTP_STATS:
+        value = event.get(f"variable_rtp_audio_{name}")
+        if isinstance(value, str) and _NUMBER.fullmatch(value):
+            found[name] = float(value)
+    return found if found.get("in_media_packet_count") else None
+
+
 def _open_recording(path: Path) -> BinaryIO | None:
     """Regular files only, never through a link. O_NONBLOCK so that a FIFO cannot hang us."""
     try:
@@ -148,6 +167,8 @@ class Controller:
         self._answered: dict[str, None] = {}
         self._stopped: dict[str, asyncio.Event] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        # caller leg uuid -> call folder, kept after the call so a late agent leg still finds it
+        self._folders: dict[str, str] = {}
         self._finishing: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
 
@@ -168,6 +189,8 @@ class Controller:
                 )
         elif name in ("CHANNEL_ANSWER", "RECORD_STOP", "CHANNEL_HANGUP_COMPLETE"):
             leg = parse_leg(event)
+            if name == "CHANNEL_HANGUP_COMPLETE":
+                self._save_rtp(leg, event)
             if not leg:
                 return
             if name == "CHANNEL_ANSWER":
@@ -200,6 +223,18 @@ class Controller:
             # the body is not specified by any contract, so it is not read or logged
             log.info("%s", _UNSAFE.sub("", subclass)[:64], extra={"call_uuid": uuid})
 
+    def _save_rtp(self, leg: Leg | None, event: dict[str, Any]) -> None:
+        """The caller leg's stats, or those of an agent leg bridged from a caller leg we answered."""
+        if leg:
+            uuid, folder, side = leg.uuid, self.call_prefix(leg.uuid, leg.started_at), "caller"
+        else:
+            uuid, side = str(event.get("variable_originator", "")), "agent"
+            folder = self._folders.get(uuid, "") if event.get("Call-Direction") == "outbound" else ""
+        stats = parse_rtp(event)
+        if folder and stats:
+            data = json.dumps(stats).encode()
+            self._spawn(uuid, asyncio.to_thread(self.storage.put, f"{folder}/rtp-{side}.json", data))
+
     async def _post(self, kind: str, uuid: str, data: dict[str, Any]) -> None:
         try:
             await self.post_event(kind, uuid, data)
@@ -210,6 +245,7 @@ class Controller:
         if leg.uuid in self._answered:
             return
         self._remember(self._answered, leg.uuid, None)
+        self._remember(self._folders, leg.uuid, self.call_prefix(leg.uuid, leg.started_at))
         self._spawn(leg.uuid, asyncio.to_thread(self._save_pending, leg))
         started = leg.started_at.isoformat()
         options = {  # only metadata: the module rejects unknown option fields

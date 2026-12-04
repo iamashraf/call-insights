@@ -565,3 +565,121 @@ def test_failed_copy_is_retried_by_the_next_sweep(tmp_path: Path) -> None:
         assert w.jobs == [UUID]
 
     run(tmp_path, scenario)
+
+
+# --- RTP stats per leg (switch_core_media.c set_stats, FreeSWITCH v1.11.4) ---
+AGENT_LEG = "7a2d3c4b-2222-4333-8444-a55566667777"
+RTP = {
+    "in_raw_bytes": "331200", "in_media_bytes": "331200", "in_packet_count": "3250",
+    "in_media_packet_count": "3240", "in_skip_packet_count": "2", "in_jitter_packet_count": "0",
+    "in_dtmf_packet_count": "0", "in_cng_packet_count": "0", "in_flush_packet_count": "0",
+    "in_largest_jb_size": "0", "in_jitter_min_variance": "0.10", "in_jitter_max_variance": "12.53",
+    "in_jitter_loss_rate": "0.01", "in_jitter_burst_rate": "0.00", "in_mean_interval": "20.01",
+    "in_flaw_total": "7", "in_quality_percentage": "99.00", "in_mos": "4.48",
+}  # fmt: skip
+RTP_PARSED = {k: float(v) for k, v in RTP.items()}
+
+
+def rtp_vars(values: dict[str, str] = RTP) -> dict[str, str]:
+    return {f"variable_rtp_audio_{k}": v for k, v in values.items()}
+
+
+def agent_hangup(**over: str) -> dict[str, Any]:
+    """The bridged agent leg: outbound, no call_source; `originator` is the caller leg."""
+    return {
+        "Event-Name": "CHANNEL_HANGUP_COMPLETE",
+        "Unique-ID": AGENT_LEG,
+        "Call-Direction": "outbound",
+        "variable_originator": UUID,
+        **rtp_vars(),
+        **over,
+    }
+
+
+def stats(w: World, leg: str) -> Any:
+    path = w.storage.path(f"{PREFIX}/rtp-{leg}.json")
+    return json.loads(path.read_bytes()) if path.is_file() else None
+
+
+@pytest.mark.parametrize("agent_first", [True, False])
+def test_rtp_stats_are_kept_per_leg_in_either_order(tmp_path: Path, agent_first: bool) -> None:
+    async def scenario(w: World) -> None:
+        w.record()
+        await w.controller.handle(event("CHANNEL_ANSWER"))
+        caller = event("CHANNEL_HANGUP_COMPLETE", **rtp_vars(RTP | {"in_mos": "3.90"}))
+        if agent_first:
+            await w.controller.handle(agent_hangup())
+        await w.controller.handle(caller)
+        await w.controller.drain()  # the caller's call is finished and forgotten
+        if not agent_first:
+            await w.controller.handle(agent_hangup())
+            await w.controller.drain()
+        assert stats(w, "caller") == RTP_PARSED | {"in_mos": 3.9}
+        assert stats(w, "agent") == RTP_PARSED
+        assert "rtp" not in json.dumps(w.metadata())  # metadata.json is unchanged
+        assert w.jobs == [UUID]
+
+    run(tmp_path, scenario)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {},  # no media handle: FreeSWITCH sets none of them
+        RTP | {"in_media_packet_count": "0"},  # nothing received: R and MOS keep their defaults
+        {k: "nan" for k in RTP},
+    ],
+)
+def test_leg_that_received_no_media_has_no_stats(tmp_path: Path, values: dict[str, str]) -> None:
+    async def scenario(w: World) -> None:
+        w.record()
+        await w.controller.handle(event("CHANNEL_ANSWER"))
+        await w.controller.handle(agent_hangup(**({k: "" for k in rtp_vars()} | rtp_vars(values))))
+        await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE", **rtp_vars(values)))
+        await w.controller.drain()
+        assert (stats(w, "caller"), stats(w, "agent")) == (None, None)
+        assert w.jobs == [UUID]
+
+    run(tmp_path, scenario)
+
+
+def test_hostile_rtp_values_are_dropped(tmp_path: Path) -> None:
+    hostile = {
+        "in_mos": "inf",
+        "in_quality_percentage": "1e999",
+        "in_flaw_total": "1_000",
+        "in_skip_packet_count": "٣",  # an Arabic-Indic digit: int() would take it
+        "in_jitter_loss_rate": "-0.50",
+        "in_raw_bytes": "9" * 40,
+        "in_jitter_burst_rate": " 1",
+    }
+
+    async def scenario(w: World) -> None:
+        w.record()
+        await w.controller.handle(event("CHANNEL_ANSWER"))
+        extra = {"variable_rtp_audio_in_evil": "1", "variable_rtp_audio_out_packet_count": "5"}
+        await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE", **rtp_vars(RTP | hostile), **extra))
+        await w.controller.drain()
+        assert stats(w, "caller") == {k: v for k, v in RTP_PARSED.items() if k not in hostile}
+
+    run(tmp_path, scenario)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"variable_originator": "6f1c2b3a-0000-4222-8333-944455556666"},  # a call we never answered
+        {"variable_originator": f"../{UUID}"},
+        {"variable_originator": ""},
+        {"Call-Direction": "inbound"},
+    ],
+)
+def test_agent_leg_of_another_call_is_ignored(tmp_path: Path, over: dict[str, str]) -> None:
+    async def scenario(w: World) -> None:
+        await w.controller.handle(event("CHANNEL_ANSWER"))
+        await w.controller.handle(agent_hangup(**over))
+        await w.controller.drain()
+        assert stats(w, "agent") is None
+        assert w.storage.list("") == [f"pending/{UUID}.json"]
+
+    run(tmp_path, scenario)
