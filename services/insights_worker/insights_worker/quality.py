@@ -26,7 +26,7 @@ CLIPPING_SHARE = 0.001  # of speech samples
 LONG_SILENCE_S = 5.0  # neither side speaks
 TALK_OVER_S = 1.0  # both sides speak; shorter overlaps are backchannels ("mhm")
 MAX_SPANS = 50
-CHUNK_FRAMES = 500  # 10 s per pass bounds memory on long calls
+CHUNK_FRAMES = 500  # 10 s read per pass
 
 
 def _runs(values: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -104,19 +104,20 @@ def measure(data: bytes) -> AudioQuality:
         rate = w.getframerate()
         if w.getnchannels() != 2 or w.getsampwidth() != 2 or not 8000 <= rate <= 48000:
             raise ValueError("expected 16-bit stereo PCM at 8-48 kHz")
-        raw = w.readframes(w.getnframes())
-    samples = np.frombuffer(raw[: len(raw) // 4 * 4], dtype=np.int16).reshape(-1, 2)
-    frame = round(rate * FRAME_S)
-    usable = len(samples) // frame * frame
-    powers: list[list[np.ndarray]] = [[], []]
-    peaks, clipped = [0, 0], [0, 0]
-    for at in range(0, usable, CHUNK_FRAMES * frame):
-        chunk = samples[at : min(at + CHUNK_FRAMES * frame, usable)].astype(np.int32)  # no int16 overflow
-        for ch in (0, 1):
-            x = chunk[:, ch]
-            powers[ch].append((x.astype(np.float64) ** 2).reshape(-1, frame).mean(axis=1))
-            peaks[ch] = max(peaks[ch], int(np.abs(x).max()))
-            clipped[ch] += _clipped(x)
+        frame = round(rate * FRAME_S)
+        powers: list[list[np.ndarray]] = [[], []]
+        peaks, clipped = [0, 0], [0, 0]
+        # One chunk at a time, so memory stays bounded however long the call is.
+        while raw := w.readframes(CHUNK_FRAMES * frame):
+            samples = np.frombuffer(raw[: len(raw) // 4 * 4], dtype=np.int16).reshape(-1, 2)
+            chunk = samples[: len(samples) // frame * frame].astype(np.int32)  # no int16 overflow
+            if not len(chunk):
+                break  # the partial frame at the end
+            for ch in (0, 1):
+                x = chunk[:, ch]
+                powers[ch].append((x.astype(np.float64) ** 2).reshape(-1, frame).mean(axis=1))
+                peaks[ch] = max(peaks[ch], int(np.abs(x).max()))
+                clipped[ch] += _clipped(x)
     caller, caller_active = _channel(np.concatenate([np.empty(0), *powers[0]]), peaks[0], clipped[0], frame)
     agent, agent_active = _channel(np.concatenate([np.empty(0), *powers[1]]), peaks[1], clipped[1], frame)
     silences = _spans(~(caller_active | agent_active), LONG_SILENCE_S)

@@ -66,6 +66,13 @@ describe("call quality", () => {
     expect(within(q).getByText(/2 talk-overs \(1 s or more\), 3.4 s in all/)).toBeTruthy();
   });
 
+  it("does not show a loss rate FreeSWITCH rounded to 0.00 as no loss", async () => {
+    const network = { caller: { ...QUALITY.network.caller, in_jitter_loss_rate: 0 }, agent: null };
+    fakeApi({ ...SESSION, [ONE]: detail({ quality: { ...QUALITY, network } }) });
+    open(`/calls/${UUID}`);
+    expect(row(await panel(), "Packet loss")).toEqual(["under 0.5%", "unavailable"]);
+  });
+
   it("says unavailable, never zero or good, when there is no data", async () => {
     const empty = { network: { caller: null, agent: null }, audio: null };
     fakeApi({ ...SESSION, [ONE]: detail({ quality: empty }) });

@@ -18,7 +18,8 @@ const percent = (share: number) => `${String(Number((share * 100).toFixed(2)))}%
 const NETWORK: [string, string, (v: number) => string][] = [
   ["Packets received", "in_media_packet_count", String],
   ["Lost or late packets (FreeSWITCH flaws)", "in_flaw_total", String],
-  ["Packet loss", "in_jitter_loss_rate", percent],
+  // FreeSWITCH prints this fraction with two decimals: 0.00 covers anything under 0.5%.
+  ["Packet loss", "in_jitter_loss_rate", (v) => (v === 0 ? "under 0.5%" : percent(v))],
   ["Jitter variance, largest", "in_jitter_max_variance", (v) => `${String(v)} ms²`],
   ["Mean packet interval", "in_mean_interval", (v) => `${String(v)} ms`],
   ["FreeSWITCH MOS estimate", "in_mos", String],

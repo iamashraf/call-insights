@@ -21,9 +21,9 @@ All 18 variables are stored. The panel shows these six as FreeSWITCH reports the
 | Shown as | Variable | Meaning |
 | --- | --- | --- |
 | Packets received | `in_media_packet_count` | RTP media packets |
-| Lost or late packets | `in_flaw_total` | sequence gaps, plus a penalty for each run of consecutive flaws |
-| Packet loss | `in_jitter_loss_rate` | lost / received, recomputed every 5 s, so the last seconds may be left out |
-| Jitter variance, largest | `in_jitter_max_variance` | variance of packet arrival intervals, ms² |
+| Lost or late packets | `in_flaw_total` | sequence gaps, packets flushed to catch up, read timeouts, plus a penalty for each run of consecutive flaws |
+| Packet loss | `in_jitter_loss_rate` | lost / received, printed with two decimals (nearest 1%; 0 shows as "under 0.5%"), recomputed every 5 s, so the last seconds may be left out |
+| Jitter variance, largest | `in_jitter_max_variance` | largest value of the running variance of packet arrival intervals, ms² |
 | Mean packet interval | `in_mean_interval` | ms; about 20 for 20 ms packets |
 | FreeSWITCH MOS estimate | `in_mos` | `1 + 0.035R + 0.000007R(R-60)(100-R)`, where R is the percent of packets without a flaw. FreeSWITCH's own formula, not the ITU-T E-model |
 
