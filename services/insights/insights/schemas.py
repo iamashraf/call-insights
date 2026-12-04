@@ -38,6 +38,23 @@ ReviewReason = Literal[
 ]
 TraceStep = StepName | Literal["transcription", "tone"]
 
+# Bounds on model and transcript text. Code that builds these types caps the values first, because a
+# ValidationError would quote the text and fail the call.
+MAX_TURN_ID = 32
+MAX_WHY = 200
+MAX_NOTE = 1000  # finding text, note and scorecard item
+MAX_WORDS = 2000  # one quote
+MAX_ERROR = 4000
+MAX_TRACE_TEXT = 100_000  # one prompt message or reply
+MAX_QUOTES = 10  # per finding
+MAX_FINDINGS = 20  # next steps, key moments, scorecard items
+MAX_PROMPT_MESSAGES = 8
+MAX_QUOTE_CHECKS = 100
+MAX_TRACE_RECORDS = 32
+NoteText = Annotated[str, Field(max_length=MAX_NOTE)]
+WordsText = Annotated[str, Field(max_length=MAX_WORDS)]
+TraceText = Annotated[str, Field(max_length=MAX_TRACE_TEXT)]
+
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -133,17 +150,17 @@ class Models(_Model):
 
 class Quote(_Model):
     turn: Count  # index into Insights.turns
-    words: str
+    words: WordsText
 
 
 class Finding(_Model):
     evidence: Evidence
-    quotes: list[Quote]
+    quotes: Annotated[list[Quote], Field(max_length=MAX_QUOTES)]
 
 
 class ReasonFinding(Finding):
     category: ReasonCategory | None
-    text: str
+    text: NoteText
 
 
 class OutcomeFinding(Finding):
@@ -151,28 +168,28 @@ class OutcomeFinding(Finding):
 
 
 class NextStepFinding(Finding):
-    text: str
+    text: NoteText
 
 
 class MomentFinding(Finding):
     t: Seconds | None
     type: MomentType
-    note: str
+    note: NoteText
 
 
 class ScoreFinding(Finding):
-    item: str
+    item: NoteText
     answer: Answer | None
 
 
 class Findings(_Model):
     reason: ReasonFinding
     outcome: OutcomeFinding
-    next_steps: list[NextStepFinding]
-    key_moments: list[MomentFinding]
-    scorecard: list[ScoreFinding]
-    failed_steps: list[StepName]
-    needs_review: list[ReviewReason]
+    next_steps: Annotated[list[NextStepFinding], Field(max_length=MAX_FINDINGS)]
+    key_moments: Annotated[list[MomentFinding], Field(max_length=MAX_FINDINGS)]
+    scorecard: Annotated[list[ScoreFinding], Field(max_length=MAX_FINDINGS)]
+    failed_steps: Annotated[list[StepName], Field(max_length=7)]
+    needs_review: Annotated[list[ReviewReason], Field(max_length=7)]
 
 
 class Insights(_Model):
@@ -195,33 +212,33 @@ class Insights(_Model):
 
 # trace.json and trace-failed.json (insights-worker): one record per step attempt.
 class QuoteCheck(_Model):
-    turn: str  # the turn id the model gave, which may not exist
-    words: str
+    turn: Annotated[str, Field(max_length=MAX_TURN_ID)]  # the id the model gave, which may not exist
+    words: WordsText
     ok: bool
-    why: str | None
+    why: Annotated[str, Field(max_length=MAX_WHY)] | None
 
 
 class TraceRecord(_Model):
     step: TraceStep
     attempt: Annotated[int, Field(ge=1, le=2)]
-    model: str
-    prompt: list[dict[str, str]] | None
-    reply: str | None
-    parsed: dict[str, Any] | None
+    model: Annotated[str, Field(max_length=MAX_WHY)]
+    prompt: Annotated[list[dict[str, TraceText]], Field(max_length=MAX_PROMPT_MESSAGES)] | None
+    reply: TraceText | None
+    parsed: Annotated[dict[str, Any], Field(max_length=50)] | None  # nested values: capped by TraceLog
     started_at: AwareDatetime
     duration_ms: Count
     prompt_tokens: Count | None
     reply_tokens: Count | None
-    quote_checks: list[QuoteCheck]
+    quote_checks: Annotated[list[QuoteCheck], Field(max_length=MAX_QUOTE_CHECKS)]
     counts: dict[str, Count]
-    error: str | None
+    error: Annotated[str, Field(max_length=MAX_ERROR)] | None
 
 
 class Trace(_Model):
     call_uuid: CallUuid
     started_at: AwareDatetime
     result: Literal["ready", "failed"]
-    records: list[TraceRecord]
+    records: Annotated[list[TraceRecord], Field(max_length=MAX_TRACE_RECORDS)]
 
 
 # quality.json (insights-worker) and rtp-<leg>.json (rec-controller); docs/QUALITY.md.

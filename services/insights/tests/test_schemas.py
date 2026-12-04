@@ -8,6 +8,9 @@ from insights.schemas import (
     Insights,
     LegRtp,
     Metadata,
+    NextStepFinding,
+    Quote,
+    QuoteCheck,
     ReasonCategory,
     Scenario,
     TapStats,
@@ -238,3 +241,30 @@ def test_scorecard_ids_are_unique_and_match_the_spec() -> None:
 
 def test_reason_categories_cover_the_schema_literal() -> None:
     assert set(REASON_CATEGORIES) == set(get_args(ReasonCategory))
+
+
+def test_model_text_in_findings_and_traces_is_bounded() -> None:
+    long = "x" * 200_000
+    quote = {"turn": 0, "words": "w"}
+    for model, good, bad in (
+        (Quote, quote, {"words": long}),
+        (NextStepFinding, {"evidence": "quoted", "quotes": [quote], "text": "t"}, {"text": long}),
+        (NextStepFinding, {"evidence": "quoted", "quotes": [quote], "text": "t"}, {"quotes": [quote] * 999}),
+        (QuoteCheck, {"turn": "t0", "words": "w", "ok": True, "why": None}, {"words": long}),
+        (QuoteCheck, {"turn": "t0", "words": "w", "ok": True, "why": None}, {"turn": long}),
+        (QuoteCheck, {"turn": "t0", "words": "w", "ok": True, "why": None}, {"why": long}),
+    ):
+        model.model_validate(good)
+        with pytest.raises(ValidationError):
+            model.model_validate(good | bad)
+    record = {
+        "step": "outcome", "attempt": 1, "model": "m", "prompt": None, "reply": None, "parsed": None,
+        "started_at": "2026-12-02T10:00:00Z", "duration_ms": 1, "prompt_tokens": None, "reply_tokens": None,
+        "quote_checks": [], "counts": {}, "error": None,
+    }  # fmt: skip
+    for bad in ({"model": long}, {"reply": long}, {"error": long}, {"prompt": [{"role": long}]}):
+        with pytest.raises(ValidationError):
+            TraceRecord.model_validate(record | bad)
+    with pytest.raises(ValidationError):
+        records = [record] * 99
+        Trace(call_uuid=UUID, started_at=record["started_at"], result="ready", records=records)
