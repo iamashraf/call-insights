@@ -108,3 +108,36 @@ def test_any_supported_rate(rate: int) -> None:
 def test_bad_audio_raises() -> None:
     with pytest.raises((ValueError, EOFError, wave.Error)):
         quality.measure(b"RIFF junk")
+
+
+# The thresholds below are literals on purpose: a changed constant must fail here.
+@pytest.mark.parametrize(("pause", "talk_overs"), [(0.26, 1), (0.34, 2)])
+def test_only_pauses_under_the_hangover_are_bridged(pause: float, talk_overs: int) -> None:
+    caller = np.concatenate([tone(2, -20), silence(pause), tone(2, -20), silence(2)])
+    agent = np.concatenate([tone(4 + pause, -20, 300), silence(2)])
+    assert quality.measure(wav(caller, agent)).talk_over_count == talk_overs
+
+
+@pytest.mark.parametrize(("level", "speech_s"), [(-48, 2), (-52, 0)])
+def test_speech_gate(level: float, speech_s: float) -> None:
+    caller = np.concatenate([silence(2), tone(2, level)])  # digital silence: only the gate applies
+    assert quality.measure(wav(caller, silence(4))).caller.speech_s == speech_s
+
+
+def test_steady_noise_is_not_speech() -> None:
+    noise = silence(8, -40)  # above the gate, so only the distance to the floor rejects it
+    assert quality.measure(wav(noise, noise)).caller.speech_s == 0
+
+
+@pytest.mark.parametrize(("above_floor_db", "speech_s"), [(7, 0), (13, 2)])
+def test_speech_must_stand_above_the_noise_floor(above_floor_db: float, speech_s: float) -> None:
+    caller = np.concatenate([silence(8, -40), tone(2, -40 + above_floor_db)])
+    assert quality.measure(wav(caller, silence(10))).caller.speech_s == speech_s
+
+
+def test_silence_spans_are_capped_but_the_total_is_not() -> None:
+    caller = np.tile(np.concatenate([tone(0.5, -20), silence(5.2)]), 52)
+    q = quality.measure(wav(caller, np.zeros(len(caller))))
+    assert len(q.long_silences) == 50
+    assert q.long_silences[0].t == 0.5  # the earliest are kept
+    assert q.long_silence_s == pytest.approx(52 * 5.2)
