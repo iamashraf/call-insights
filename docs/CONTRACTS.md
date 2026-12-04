@@ -68,7 +68,7 @@ Package `insights` (owned by analysis) exports:
 metadata.json: `{call_uuid, sip_call_id, source:"softphone"|"scenario:<id>", caller, callee, started_at, ended_at, duration_s, tap:{status:"ok"|"partial"|"missing", frames_dropped, reconnects}, files:{baseline:{name,sha256}, tap:{name,sha256}|null}}`
 tap-stats.json: `{frames_received, frames_missing, reconnects, gaps:[{at_ms,len_ms}], complete}`
 insights.json: the object in spec B.6.5, with these changes. `summary` and `outcome` may be null. It may carry `findings` (`insights.schemas.Findings`): `{reason, outcome, next_steps, key_moments, scorecard, failed_steps, needs_review}`; each finding has `evidence` and `quotes:[{turn,words}]`, where `turn` indexes `turns`. A file without `findings` was analysed before findings existed.
-trace.json (`insights.schemas.Trace`): `{call_uuid, started_at, result:"ready"|"failed", records:[<one per step attempt>]}`. trace-failed.json is the same object, for a failed rerun that kept earlier results. Traces hold transcript text: same redaction and access control as the transcript, never logged.
+trace.json (`insights.schemas.Trace`): `{call_uuid, started_at, result:"ready"|"failed", records:[<one per step attempt>]}`. Written before insights.json. trace-failed.json is the same object, written by any failed analysis; an earlier insights.json and trace.json stay. A later successful run leaves it in place, so compare `started_at`. A job that cannot load the call writes no trace. Traces hold transcript text: same redaction and access control as the transcript, never logged.
 rtp-<caller|agent>.json (`insights.schemas.LegRtp`): `{stats: {<name>: number >= 0}, answered_s, flaws_verified: bool}`; names are the 18 FreeSWITCH `rtp_audio_<name>` variables `in_*` (`RtpStatName`). Written only for a leg that was answered and received media.
 quality.json: `{caller:<channel>, agent:<channel>, long_silences:[{t,len_s}] (max 50), long_silence_s, talk_over_count, talk_over_s}`; channel `{speech_s, speech_level_dbfs|null, peak_dbfs|null, noise_floor_dbfs|null, clipped_samples, clipped_share|null, flags:["no_signal"|"low_level"|"high_level"|"clipping"|"noisy"]}`.
 `insights.schemas` rejects unknown fields. rec-controller truncates `caller`, `callee` and `sip_call_id` to 256 characters; the api accepts that length.
@@ -86,7 +86,21 @@ POST `/internal/events` body `{type, call_uuid, at, data}`; types and data:
 
 Anything else gets 403. `turn_id` is an integer made from the turn's start time and channel. It is unique in a call and rises with time, but is not consecutive. `WS /api/live` passes the number through; the api stores it, and returns it in `live_turns`, as a string. Live `t` and `end` count from tap start; `insights.json` counts from the start of the recording.
 
-PUT `/internal/calls/{uuid}` `{outcome, overall_sentiment, dominant_tone, summary_short, storage_prefix}`. api reads insights.json from storage.
+PUT `/internal/calls/{uuid}` body. api reads insights.json from storage.
+
+| Field | Value |
+| --- | --- |
+| `outcome` | `resolved`, `unresolved`, `escalated`, `abandoned`, or null when the outcome step failed (unknown) |
+| `overall_sentiment`, `dominant_tone`, `storage_prefix` | required |
+| `summary_short` | first sentence of the summary, `""` when there is none |
+| `analysis_version` | `1` (default) or `2` |
+| `reason_category` | a reason category (`insights.analysis`) or null |
+| `reason_evidence`, `outcome_evidence` | a finding's `evidence` or null |
+| `needs_review` | list of review reasons (max 7) or null |
+| `scorecard` | `{<id>: {answer, evidence}}` (max 20, id `[a-z_]{1,40}`) or null; `answer` is `yes`, `not_found`, `not_applicable` or null |
+| `trajectory` | `improved`, `worsened`, `flat` or null |
+
+The fields from `analysis_version` down are optional. The api validates them but does not store them yet.
 
 ## api public
 As spec B.6.7. `WS /api/live` sends the Event object above. `status`: `in_progress|processing|ready|failed`. List item: `{uuid,source,caller,callee,started_at,duration,status,outcome,overall_sentiment,dominant_tone,summary_short}`. Detail: `{call: <item>, insights: Insights|null, live_turns: [...], summary: str|null, quality: {network: {caller: LegRtp|null, agent: LegRtp|null}, audio: AudioQuality|null}}`; each part is null when its file is missing or invalid. CSRF: `GET /api/auth/session` returns `{csrf_token}`; send header `X-CSRF-Token`. Requests the UI makes by itself send `X-Auto-Request: 1`, which does not extend the session.

@@ -7,12 +7,12 @@ import os
 import re
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal, cast
 
 import httpx
 from fastapi import FastAPI
 from insights import tls, tone
-from insights.schemas import CallUuid, Event, Metadata
+from insights.schemas import CallUuid, Event, Findings, Insights, Metadata
 from insights.storage import UUID_RE, Storage
 from pydantic import BaseModel, ConfigDict
 
@@ -42,6 +42,25 @@ def api_client() -> httpx.AsyncClient:
 def _short(summary: str) -> str:
     first = re.split(r"(?<=[.!?])\s", summary.strip(), maxsplit=1)[0]
     return first if len(first) <= 160 else first[:157] + "..."
+
+
+def _publish_body(result: Insights, prefix: str) -> dict[str, Any]:
+    """The PUT /internal/calls/{uuid} body."""
+    findings = cast(Findings, result.findings)  # analyze always sets it
+    return {
+        "outcome": result.outcome,
+        "overall_sentiment": result.caller_sentiment.overall,
+        "dominant_tone": result.caller_tone.dominant,
+        "summary_short": _short(result.summary or ""),
+        "storage_prefix": prefix,
+        "analysis_version": 2,
+        "reason_category": findings.reason.category,
+        "reason_evidence": findings.reason.evidence,
+        "outcome_evidence": findings.outcome.evidence,
+        "needs_review": findings.needs_review,
+        "scorecard": {s.item: {"answer": s.answer, "evidence": s.evidence} for s in findings.scorecard},
+        "trajectory": result.caller_sentiment.trajectory,
+    }
 
 
 class Worker:
@@ -99,34 +118,37 @@ class Worker:
 
     async def process(self, uuid: str) -> None:
         measuring: set[asyncio.Task[None]] = set()
+        trace, prefix = TraceLog(uuid), ""
         try:
             prefix, meta, baseline = await self._load(uuid)
             # Its own task: a failing or slow measure never fails or holds up the analysis.
             measuring.add(asyncio.create_task(self._quality(uuid, prefix, baseline)))
-            result = await pipeline.analyze(meta, baseline, TraceLog(uuid))  # written in Task 9
+            result = await pipeline.analyze(meta, baseline, trace)
             body = result.model_dump_json(indent=2).encode()
+            publish = _publish_body(result, prefix)  # before any write: nothing after them may raise
+            # Trace first: a ready call has its trace, and a crash in between reruns the job.
+            await self._write_trace(f"{prefix}/trace.json", trace, "ready")
             await asyncio.to_thread(self.storage.put, f"{prefix}/insights.json", body)
         except Exception as exc:
             log.exception("analysis failed", extra={"call_uuid": uuid})
+            if prefix:  # earlier results and their trace stay as they are
+                try:
+                    await self._write_trace(f"{prefix}/trace-failed.json", trace, "failed")
+                except Exception as e:
+                    log.error("trace not written: %s", type(e).__name__, extra={"call_uuid": uuid})
             await self._settle(measuring)
             await self._event("insights_failed", uuid, {"reason": type(exc).__name__})
             return
         await self._settle(measuring)  # the UI reloads once, on the event below
         # shortcut: if the api stays down past the retries the row stays "processing" until
         # another POST /jobs; persist a "published" marker if that ever matters.
-        await self._send(
-            "PUT",
-            f"/internal/calls/{uuid}",
-            {
-                "outcome": result.outcome,
-                "overall_sentiment": result.caller_sentiment.overall,
-                "dominant_tone": result.caller_tone.dominant,
-                "summary_short": _short(result.summary or ""),
-                "storage_prefix": prefix,
-            },
-        )
+        await self._send("PUT", f"/internal/calls/{uuid}", publish)
         await self._event("insights_ready", uuid, {})
         log.info("insights ready in %d ms", result.processing_ms, extra={"call_uuid": uuid})
+
+    async def _write_trace(self, key: str, trace: TraceLog, result: Literal["ready", "failed"]) -> None:
+        body = trace.build(result).model_dump_json(indent=2).encode()
+        await asyncio.to_thread(self.storage.put, key, body)
 
     async def _quality(self, uuid: str, prefix: str, baseline: bytes) -> None:
         try:

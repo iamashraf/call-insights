@@ -24,9 +24,19 @@ from api import models as api_models
 from api.app import Deps, create_apps
 from api.scenario_client import runner
 from fastapi.testclient import TestClient
-from insights import clients, tone, vad
+from insights import clients, schemas, tone, vad
+from insights.analysis import SCORECARD
 from insights.redact import redact
-from insights.schemas import AudioQuality, Event, Insights, LegRtp, Metadata, RtpStatName, TapStats
+from insights.schemas import (
+    AudioQuality,
+    Event,
+    Insights,
+    LegRtp,
+    Metadata,
+    RtpStatName,
+    TapStats,
+    Trace,
+)
 from insights.storage import LocalStorage, call_prefix
 from insights.vad import Segmenter
 from insights_worker.app import Worker, create_app
@@ -140,26 +150,40 @@ class _Recording(httpx.ASGITransport):
         return response
 
 
-def fake_models(monkeypatch: pytest.MonkeyPatch, *, whisper_status: int = 200) -> None:
-    """whisper and Ollama answer over HTTP, so the real client code parses real-shaped replies."""
+# One reply per worker step. Turn t0 holds what the fake whisper heard.
+_HEARD = [{"turn": "t0", "words": "I was charged twice"}]
+_NOT_FOUND: dict[str, Any] = {"answer": "not_found", "quotes": []}
+STEP_REPLIES: dict[str, dict[str, Any]] = {
+    "SummaryReply": {"summary": "Caller was charged twice. The agent refunded it."},
+    "ReasonReply": {"category": "billing", "text": "duplicate charge", "quotes": _HEARD},
+    "OutcomeReply": {"outcome": "resolved", "quotes": _HEARD, "no_line_shows_this": False},
+    "NextStepsReply": {"next_steps": [{"text": "refund", "quotes": _HEARD}]},
+    "KeyMomentsReply": {"key_moments": [{"type": "frustration", "note": "twice", "quote": _HEARD[0]}]},
+    "ScorecardReply": {item.id: _NOT_FOUND for item in SCORECARD},
+}
+
+
+def fake_models(monkeypatch: pytest.MonkeyPatch, *, whisper_status: int = 200, broken: str = "") -> None:
+    """`broken` names a worker step schema that gets an unusable reply."""
+    # whisper and Ollama answer over HTTP, so the real client code parses real-shaped replies.
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/whisper/inference":
             text = f"I was charged twice, my card is {CARD}"
             return httpx.Response(whisper_status, json={"segments": [{"start": 0, "end": 1.5, "text": text}]})
         assert request.url.path == "/ollama/api/chat"
-        schema = json.loads(request.content)["format"]
+        body = json.loads(request.content)
+        schema = body["format"]
+        # The live path shares two schema titles; only the worker sends the transcript under this heading.
+        worker = body["messages"][1]["content"].startswith("Transcript (JSON data):")
         reply: dict[str, Any]
-        if "turn_sentiment" in schema["properties"]:
+        if worker and schema["title"] == broken:
+            reply = {}
+        elif worker and schema["title"] == "SentimentReply":
             turns = schema["$defs"]["TurnSentiment"]["properties"]
-            reply = {
-                "summary": "Caller was charged twice. The agent refunded it.",
-                "reason": "duplicate charge",
-                "outcome": "resolved",
-                "next_steps": ["refund"],
-                "turn_sentiment": {turn: -0.5 for turn in turns},
-                "key_moments": [{"turn": 0, "type": "frustration", "note": "charged twice"}],
-            }
+            reply = {"turn_sentiment": {turn: -0.5 for turn in turns}}
+        elif worker:
+            reply = STEP_REPLIES[schema["title"]]
         elif "sentiment" in schema["properties"]:
             reply = {"sentiment": -0.5, "label": "negative"}
         else:
@@ -308,6 +332,11 @@ def test_call_flows_from_rec_controller_through_worker_to_api(
     assert TapStats.model_validate_json(stack.storage.get(f"{PREFIX}/tap-stats.json")).complete
     insights = Insights.model_validate_json(stack.storage.get(f"{PREFIX}/insights.json"))
     assert insights.turns and insights.caller_tone.dominant == "angry"
+    assert insights.findings is not None and insights.findings.reason.evidence == "quoted"
+    assert insights.findings.failed_steps == []
+    trace = stack.storage.get(f"{PREFIX}/trace.json").decode()
+    assert Trace.model_validate_json(trace).result == "ready"
+    assert "[CARD]" in trace and "4111" not in trace
     assert stack.storage.list("pending/") == []
 
     detail, audio_status = stack.detail()
@@ -369,6 +398,23 @@ def test_quality_flows_from_freeswitch_and_the_recording_to_the_api(
     # recording() is a constant 1000 / -1000: no pauses, so it reads as a noise floor, not speech
     assert audio["caller"]["noise_floor_dbfs"] == pytest.approx(-30.3, abs=0.1)
     assert (audio["caller"]["speech_s"], audio["caller"]["flags"]) == (0, ["noisy"])
+
+
+def test_failed_outcome_step_still_publishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_models(monkeypatch, broken="OutcomeReply")
+    stack = Stack(tmp_path)
+    asyncio.run(run_call(stack, with_tap=False))
+    assert [(r[2], r[4]) for r in stack.requests if r[4] >= 300] == []
+    assert stack.events()[-1].type == "insights_ready"
+    call = stack.detail()[0]["call"]
+    assert (call["status"], call["outcome"]) == ("ready", None)  # unknown
+
+
+@pytest.mark.parametrize(
+    "name", ["Outcome", "Trajectory", "ReasonCategory", "Evidence", "Answer", "ReviewReason"]
+)
+def test_api_and_worker_agree_on_vocab(name: str) -> None:
+    assert set(get_args(getattr(api_models, name))) == set(get_args(getattr(schemas, name)))
 
 
 def _posts(stack: Stack) -> list[tuple[str, str, str, bytes, int]]:

@@ -26,6 +26,7 @@ from insights.schemas import (
     OutcomeFinding,
     ReasonFinding,
     ToneTextMismatch,
+    Trace,
 )
 from insights.storage import LocalStorage
 from insights_worker import __main__, audio, pipeline, quality
@@ -371,6 +372,18 @@ def test_process_writes_then_publishes_idempotently(tmp_path: Path, fakes: Fakes
         "dominant_tone": "angry",
         "summary_short": "Caller was charged twice.",
         "storage_prefix": PREFIX,
+        "analysis_version": 2,
+        "reason_category": "billing",
+        "reason_evidence": "quoted",
+        "outcome_evidence": "quoted",
+        "needs_review": ["tone_words_disagree"],
+        "scorecard": {
+            "identity_checked": {"answer": "not_found", "evidence": "not_found"},
+            "problem_confirmed": {"answer": "yes", "evidence": "quoted"},
+            "next_step_given": {"answer": "yes", "evidence": "quoted"},
+            "empathy_shown": {"answer": "not_applicable", "evidence": "not_applicable"},
+        },
+        "trajectory": "improved",
     }
     assert event["type"] == "insights_ready" and event["data"] == {}
     assert len(api.requests) == 4
@@ -389,7 +402,8 @@ def test_failure_posts_insights_failed_without_content(
     asyncio.run(w.process(UUID))
     assert [r[2]["data"] for r in api.requests] == [{"reason": "StepFailed"}]
     # audio quality does not depend on the analysis
-    names = [f"{PREFIX}/{n}" for n in ("baseline-stereo.wav", "metadata.json", "quality.json")]
+    kept = ("baseline-stereo.wav", "metadata.json", "quality.json", "trace-failed.json")
+    names = [f"{PREFIX}/{n}" for n in kept]
     assert w.storage.list(PREFIX) == names
 
 
@@ -400,6 +414,7 @@ def test_mismatched_metadata_uuid_fails(tmp_path: Path, fakes: Fakes) -> None:
     w.storage.put(f"{PREFIX}/metadata.json", metadata("11111111-1111-1111-1111-111111111111"))
     asyncio.run(w.process(UUID))
     assert api.requests[0][2]["type"] == "insights_failed"
+    assert [k for k in w.storage.list("") if "trace" in k] == []  # a load failure has no trace
 
 
 def test_startup_requeues_unfinished_calls(tmp_path: Path) -> None:
@@ -790,3 +805,82 @@ def test_needs_review_reasons(
     sentiment = CallerSentiment(start=0, end=end, overall=0, trajectory=trajectory)  # type: ignore[arg-type]
     mismatches = [ToneTextMismatch(t=1, text="fine", text_label="neutral", tone="angry")] if mismatch else []
     assert pipeline.needs_review(findings, sentiment, mismatches) == expected
+
+
+def _trace(w: Worker, name: str = "trace.json") -> Trace:
+    return Trace.model_validate_json(w.storage.get(f"{PREFIX}/{name}"))
+
+
+def test_success_writes_trace_then_insights(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    written: list[str] = []
+    real_put = w.storage.put
+
+    def put(key: str, data: bytes) -> None:
+        written.append(key.rpartition("/")[2])
+        real_put(key, data)
+
+    monkeypatch.setattr(w.storage, "put", put)
+    asyncio.run(w.process(UUID))
+    assert [n for n in written if n != "quality.json"] == ["trace.json", "insights.json"]
+    assert _trace(w).result == "ready"
+    mode = {n: w.storage.path(f"{PREFIX}/{n}").stat().st_mode for n in ("trace.json", "insights.json")}
+    assert mode["trace.json"] == mode["insights.json"]
+
+
+def test_failure_writes_trace_failed_and_keeps_earlier_results(tmp_path: Path, fakes: Fakes) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    first = {n: w.storage.get(f"{PREFIX}/{n}") for n in ("insights.json", "trace.json")}
+    fakes.replies["SentimentReply"] = ["not json", "not json"]
+    asyncio.run(w.process(UUID))
+    assert {n: w.storage.get(f"{PREFIX}/{n}") for n in first} == first
+    failed = _trace(w, "trace-failed.json")
+    assert failed.result == "failed"
+    assert [r.attempt for r in failed.records if r.step == "sentiment"] == [1, 2]
+    assert api.requests[-1][2]["data"] == {"reason": "StepFailed"}
+
+
+def test_trace_write_failure_does_not_hide_the_analysis_error(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    fakes.replies["SentimentReply"] = ["not json", "not json"]
+
+    def put(key: str, data: bytes) -> None:
+        raise PermissionError("secret words")
+
+    monkeypatch.setattr(w.storage, "put", put)
+    asyncio.run(w.process(UUID))
+    assert [r[2]["data"] for r in api.requests] == [{"reason": "StepFailed"}]
+    assert "trace not written: PermissionError" in caplog.text and "secret words" not in caplog.text
+
+
+def test_trace_has_one_record_per_attempt(tmp_path: Path, fakes: Fakes) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    fakes.replies["ReasonReply"] = ["not json"]
+    asyncio.run(w.process(UUID))
+    assert [(r.step, r.attempt) for r in _trace(w).records] == [
+        ("transcription", 1), ("tone", 1), ("sentiment", 1), ("summary", 1), ("reason", 1), ("reason", 2),
+        ("outcome", 1), ("next_steps", 1), ("key_moments", 1), ("scorecard", 1),
+    ]  # fmt: skip
+
+
+def test_failed_summary_and_outcome_still_publish(tmp_path: Path, fakes: Fakes) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    fakes.replies["SummaryReply"] = ["not json", "not json"]
+    fakes.replies["OutcomeReply"] = ["not json", "not json"]
+    asyncio.run(w.process(UUID))
+    body = api.requests[0][2]
+    assert (body["summary_short"], body["outcome"], body["outcome_evidence"]) == ("", None, "failed")
+    assert api.requests[1][2]["type"] == "insights_ready"

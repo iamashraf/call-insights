@@ -123,12 +123,45 @@ Event = Annotated[
 ]
 
 
+# The api's own copies of insights.schemas; tests/test_contracts.py checks they stay equal.
+Outcome = Literal["resolved", "unresolved", "escalated", "abandoned"]
+Trajectory = Literal["improved", "worsened", "flat"]
+ReasonCategory = Literal[
+    "billing", "delivery", "account_access", "cancellation", "fraud", "technical_fault", "other"
+]
+Evidence = Literal["quoted", "unsupported", "no_line", "not_found", "not_applicable", "failed"]
+Answer = Literal["yes", "not_found", "not_applicable"]
+ReviewReason = Literal[
+    "outcome_unresolved",
+    "outcome_abandoned",
+    "outcome_unsupported",
+    "outcome_failed",
+    "caller_ends_negative",
+    "sentiment_worsened",
+    "tone_words_disagree",
+]
+ScorecardId = Annotated[str, Field(pattern=r"^[a-z_]{1,40}$")]
+
+
+class ScoreCell(In):
+    answer: Answer | None
+    evidence: Evidence
+
+
 class CallResult(In):
-    outcome: Literal["resolved", "unresolved", "escalated", "abandoned"]
+    outcome: Outcome | None  # None: the outcome step failed, so it is unknown
     overall_sentiment: Score
     dominant_tone: Short
     summary_short: Text
     storage_prefix: Short
+    # Optional, so a body from an older worker still validates.
+    analysis_version: Literal[1, 2] = 1
+    reason_category: ReasonCategory | None = None
+    reason_evidence: Evidence | None = None
+    outcome_evidence: Evidence | None = None
+    needs_review: Annotated[list[ReviewReason], Field(max_length=7)] | None = None
+    scorecard: Annotated[dict[ScorecardId, ScoreCell], Field(max_length=20)] | None = None
+    trajectory: Trajectory | None = None
 
 
 class Metadata(In):
