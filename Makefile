@@ -98,13 +98,14 @@ test-infra:
 	  sh kamailio/provision.sh && kamailio -c -f /etc/kamailio/kamailio.cfg >/dev/null 2>&1' && echo "ok   kamailio.cfg parses"
 	HOST_LAN_IP=$${HOST_LAN_IP:-192.0.2.1} $(COMPOSE) config -q
 
+T ?=
 test-py:
 	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv -e UV_PROJECT_ENVIRONMENT=/tmp/venv --tmpfs /tmp:exec $(UV_IMG) \
-	  sh -c 'uv sync --frozen --all-packages && uv run --frozen pytest -q -p no:cacheprovider'
+	  sh -c 'uv sync --frozen --all-packages && uv run --frozen pytest -q -p no:cacheprovider $(T)'
 
 test-ui:
 	$(RUN) -v "$(CURDIR)/ui:/ui:ro,Z" --tmpfs /tmp:exec $(NODE_IMG) \
-	  sh -c 'cp -r /ui /tmp/ui && cd /tmp/ui && npm ci --ignore-scripts && npm test'
+	  sh -c 'cp -r /ui /tmp/ui && cd /tmp/ui && npm ci --ignore-scripts && npm run typecheck && npm test -- $(T)'
 
 e2e: e2e-kamailio
 
