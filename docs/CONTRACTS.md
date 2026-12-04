@@ -42,7 +42,7 @@ Required, with no default: `OLLAMA_MODEL` (tap-receiver, insights-worker), `API_
 Python services run as UID/GID 10001; they share volume calls-data. freeswitch also uses GID 10001 and writes `/recordings` group-readable and group-writable.
 
 ## Call folder `<DATA_DIR>/<yyyy>/<mm>/<dd>/<uuid>/` (UTC date of call start)
-`baseline-stereo.wav`, `tap-stereo.wav`, `tap-stats.json`, `metadata.json`, `insights.json`, and when available `rtp-caller.json`, `rtp-agent.json` (rec-controller) and `quality.json` (insights-worker); see docs/QUALITY.md. Writes are atomic (temp file + rename). `uuid` must match a UUID regex before it touches a path. rec-controller and tap-receiver both date the folder from `call_started_at` (see FreeSWITCH channel contract).
+`baseline-stereo.wav`, `tap-stereo.wav`, `tap-stats.json`, `metadata.json`, `insights.json`, and when available `rtp-caller.json`, `rtp-agent.json` (rec-controller) and `quality.json`, `trace.json`, `trace-failed.json` (insights-worker); see docs/QUALITY.md. Writes are atomic (temp file + rename). `uuid` must match a UUID regex before it touches a path. rec-controller and tap-receiver both date the folder from `call_started_at` (see FreeSWITCH channel contract).
 
 Other files on the shared volume. `Storage.list` hides names that start with a dot.
 
@@ -59,14 +59,16 @@ Without a baseline recording there is no `metadata.json` and no job.
 
 Package `insights` (owned by analysis) exports:
 - `insights.storage.Storage` protocol: `put(key:str,data:bytes)`, `get(key)->bytes`, `open_writer(key)->BinaryIO` (atomic on close), `list(prefix)->list[str]`, `path(key)->Path`; `LocalStorage(root: Path)` rejects traversal. `call_prefix(uuid, started_at: datetime)->str`.
-- `insights.schemas`: pydantic `Metadata`, `TapStats`, `Insights`, `Turn`, `Event`, `Scenario`, `AudioQuality`, `LegRtp`.
+- `insights.schemas`: pydantic `Metadata`, `TapStats`, `Insights`, `Findings`, `Trace`, `Turn`, `Event`, `Scenario`, `AudioQuality`, `LegRtp`.
+- `insights.analysis`: `SENTIMENT_DEFINITION`, `REASON_CATEGORIES`, `SCORECARD`.
 - `insights.redact.redact(text)->str`; `insights.logging.setup(service)` (JSON lines); `insights.tls.server_context(...)`, `client_context(...)`, `peer_allowed(peercert, names)`, `allowlist_protocol(names)`.
 - `insights.clients`: async `transcribe(wav_bytes)`, `chat_json(messages, schema)`; `insights.tone`: `await warm()` once at start, then `await classify_async(pcm16k)->(label, conf)` (`classify` is the blocking form); `insights.vad.Segmenter(feed(pcm16k)->list[(start_s, pcm)])`.
 
 ## JSON
 metadata.json: `{call_uuid, sip_call_id, source:"softphone"|"scenario:<id>", caller, callee, started_at, ended_at, duration_s, tap:{status:"ok"|"partial"|"missing", frames_dropped, reconnects}, files:{baseline:{name,sha256}, tap:{name,sha256}|null}}`
 tap-stats.json: `{frames_received, frames_missing, reconnects, gaps:[{at_ms,len_ms}], complete}`
-insights.json: exactly the object in spec B.6.5.
+insights.json: the object in spec B.6.5, with these changes. `summary` and `outcome` may be null. It may carry `findings` (`insights.schemas.Findings`): `{reason, outcome, next_steps, key_moments, scorecard, failed_steps, needs_review}`; each finding has `evidence` and `quotes:[{turn,words}]`, where `turn` indexes `turns`. A file without `findings` was analysed before findings existed.
+trace.json (`insights.schemas.Trace`): `{call_uuid, started_at, result:"ready"|"failed", records:[<one per step attempt>]}`. trace-failed.json is the same object, for a failed rerun that kept earlier results. Traces hold transcript text: same redaction and access control as the transcript, never logged.
 rtp-<caller|agent>.json (`insights.schemas.LegRtp`): `{stats: {<name>: number >= 0}, answered_s, flaws_verified: bool}`; names are the 18 FreeSWITCH `rtp_audio_<name>` variables `in_*` (`RtpStatName`). Written only for a leg that was answered and received media.
 quality.json: `{caller:<channel>, agent:<channel>, long_silences:[{t,len_s}] (max 50), long_silence_s, talk_over_count, talk_over_s}`; channel `{speech_s, speech_level_dbfs|null, peak_dbfs|null, noise_floor_dbfs|null, clipped_samples, clipped_share|null, flags:["no_signal"|"low_level"|"high_level"|"clipping"|"noisy"]}`.
 `insights.schemas` rejects unknown fields. rec-controller truncates `caller`, `callee` and `sip_call_id` to 256 characters; the api accepts that length.

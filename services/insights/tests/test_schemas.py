@@ -1,7 +1,19 @@
-from typing import Any
+from typing import Any, get_args
 
 import pytest
-from insights.schemas import AudioQuality, Event, Insights, LegRtp, Metadata, Scenario, TapStats
+from insights.analysis import REASON_CATEGORIES, SCORECARD
+from insights.schemas import (
+    AudioQuality,
+    Event,
+    Insights,
+    LegRtp,
+    Metadata,
+    ReasonCategory,
+    Scenario,
+    TapStats,
+    Trace,
+    TraceRecord,
+)
 from pydantic import ValidationError
 
 UUID = "0b0f2c9e-6a57-4f1e-9c55-1f0a6f0d9a11"
@@ -50,7 +62,7 @@ INSIGHTS: dict[str, Any] = {
 def test_contract_objects_round_trip() -> None:
     assert Metadata.model_validate(METADATA).files.tap is None
     dumped = Insights.model_validate(INSIGHTS).model_dump(mode="json")
-    assert dumped == INSIGHTS
+    assert dumped == INSIGHTS | {"findings": None}
     TapStats.model_validate(
         {
             "frames_received": 1,
@@ -165,3 +177,64 @@ def test_audio_quality_rejects_non_finite_and_unknown() -> None:
     ):
         with pytest.raises(ValidationError):
             AudioQuality.model_validate(bad)
+
+
+def test_insights_written_before_the_redesign_still_parse() -> None:
+    old = INSIGHTS
+    parsed = Insights.model_validate(old)
+    assert parsed.findings is None and parsed.outcome == old["outcome"]
+
+
+def test_failed_outcome_is_stored_as_unknown() -> None:
+    old = INSIGHTS
+    failed = {"evidence": "failed", "quotes": []}
+    findings = {
+        "reason": failed | {"category": None, "text": ""},
+        "outcome": failed | {"value": None},
+        "next_steps": [],
+        "key_moments": [],
+        "scorecard": [],
+        "failed_steps": ["reason", "outcome"],
+        "needs_review": ["outcome_failed"],
+    }
+    i = Insights.model_validate(old | {"summary": None, "outcome": None, "findings": findings})
+    assert i.outcome is None and i.findings is not None and i.findings.outcome.evidence == "failed"
+    assert i.model_dump(mode="json")["outcome"] is None
+
+
+def test_trace_rejects_a_third_attempt_and_unknown_fields() -> None:
+    record: dict[str, Any] = {
+        "step": "outcome",
+        "attempt": 2,
+        "model": "m",
+        "prompt": [{"role": "system", "content": "p"}],
+        "reply": "{}",
+        "parsed": {},
+        "started_at": "2026-12-02T10:00:00Z",
+        "duration_ms": 5,
+        "prompt_tokens": None,
+        "reply_tokens": None,
+        "quote_checks": [{"turn": "t0", "words": "w", "ok": False, "why": "not in that turn"}],
+        "counts": {},
+        "error": None,
+    }
+    TraceRecord.model_validate(record)
+    Trace.model_validate(
+        {"call_uuid": UUID, "started_at": "2026-12-02T10:00:00Z", "result": "ready", "records": [record]}
+    )
+    for bad in ({"attempt": 3}, {"attempt": 0}, {"extra": 1}):
+        with pytest.raises(ValidationError):
+            TraceRecord.model_validate(record | bad)
+
+
+def test_scorecard_ids_are_unique_and_match_the_spec() -> None:
+    assert [i.id for i in SCORECARD] == [
+        "identity_checked",
+        "problem_confirmed",
+        "next_step_given",
+        "empathy_shown",
+    ]
+
+
+def test_reason_categories_cover_the_schema_literal() -> None:
+    assert set(REASON_CATEGORIES) == set(get_args(ReasonCategory))

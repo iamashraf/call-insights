@@ -19,6 +19,24 @@ Trajectory = Literal["improved", "worsened", "flat"]
 Score = Annotated[float, Field(ge=-1, le=1)]
 Seconds = Annotated[float, Field(ge=0)]
 Count = Annotated[int, Field(ge=0)]
+ReasonCategory = Literal[
+    "billing", "delivery", "account_access", "cancellation", "fraud", "technical_fault", "other"
+]
+# "quoted" means the words are in that turn, not that they justify the finding.
+Evidence = Literal["quoted", "unsupported", "no_line", "not_found", "not_applicable", "failed"]
+Answer = Literal["yes", "not_found", "not_applicable"]
+MomentType = Literal["frustration", "escalation", "resolution", "confusion"]
+StepName = Literal["sentiment", "summary", "reason", "outcome", "next_steps", "key_moments", "scorecard"]
+ReviewReason = Literal[
+    "outcome_unresolved",
+    "outcome_abandoned",
+    "outcome_unsupported",
+    "outcome_failed",
+    "caller_ends_negative",
+    "sentiment_worsened",
+    "tone_words_disagree",
+]
+TraceStep = StepName | Literal["transcription", "tone"]
 
 
 class _Model(BaseModel):
@@ -103,7 +121,7 @@ class ToneTextMismatch(_Model):
 
 class KeyMoment(_Model):
     t: Seconds
-    type: Literal["frustration", "escalation", "resolution", "confusion"]
+    type: MomentType
     note: str
 
 
@@ -113,12 +131,56 @@ class Models(_Model):
     tone: str
 
 
+class Quote(_Model):
+    turn: Count  # index into Insights.turns
+    words: str
+
+
+class Finding(_Model):
+    evidence: Evidence
+    quotes: list[Quote]
+
+
+class ReasonFinding(Finding):
+    category: ReasonCategory | None
+    text: str
+
+
+class OutcomeFinding(Finding):
+    value: Outcome | None
+
+
+class NextStepFinding(Finding):
+    text: str
+
+
+class MomentFinding(Finding):
+    t: Seconds | None
+    type: MomentType
+    note: str
+
+
+class ScoreFinding(Finding):
+    item: str
+    answer: Answer | None
+
+
+class Findings(_Model):
+    reason: ReasonFinding
+    outcome: OutcomeFinding
+    next_steps: list[NextStepFinding]
+    key_moments: list[MomentFinding]
+    scorecard: list[ScoreFinding]
+    failed_steps: list[StepName]
+    needs_review: list[ReviewReason]
+
+
 class Insights(_Model):
     call_uuid: CallUuid
     source: Source
-    summary: str
+    summary: str | None
     reason: str
-    outcome: Outcome
+    outcome: Outcome | None
     next_steps: list[str]
     caller_sentiment: CallerSentiment
     caller_tone: CallerTone
@@ -128,6 +190,38 @@ class Insights(_Model):
     turns: list[Turn]
     models: Models
     processing_ms: Count
+    findings: Findings | None = None  # None: analysed before findings existed
+
+
+# trace.json and trace-failed.json (insights-worker): one record per step attempt.
+class QuoteCheck(_Model):
+    turn: str  # the turn id the model gave, which may not exist
+    words: str
+    ok: bool
+    why: str | None
+
+
+class TraceRecord(_Model):
+    step: TraceStep
+    attempt: Annotated[int, Field(ge=1, le=2)]
+    model: str
+    prompt: list[dict[str, str]] | None
+    reply: str | None
+    parsed: dict[str, Any] | None
+    started_at: AwareDatetime
+    duration_ms: Count
+    prompt_tokens: Count | None
+    reply_tokens: Count | None
+    quote_checks: list[QuoteCheck]
+    counts: dict[str, Count]
+    error: str | None
+
+
+class Trace(_Model):
+    call_uuid: CallUuid
+    started_at: AwareDatetime
+    result: Literal["ready", "failed"]
+    records: list[TraceRecord]
 
 
 # quality.json (insights-worker) and rtp-<leg>.json (rec-controller); docs/QUALITY.md.
