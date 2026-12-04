@@ -14,9 +14,9 @@ import uvicorn
 from fastapi.testclient import TestClient
 from insights import clients, logging, tls, tone
 from insights.clients import Segment
-from insights.schemas import Insights
+from insights.schemas import AudioQuality, Insights
 from insights.storage import LocalStorage
-from insights_worker import __main__, audio, pipeline
+from insights_worker import __main__, audio, pipeline, quality
 from insights_worker import app as app_module
 from insights_worker.app import Worker, create_app
 from pydantic import BaseModel
@@ -342,7 +342,9 @@ def test_failure_posts_insights_failed_without_content(
     _seed(w)
     asyncio.run(w.process(UUID))
     assert [r[2]["data"] for r in api.requests] == [{"reason": "LLMOutputError"}]
-    assert w.storage.list(PREFIX) == [f"{PREFIX}/baseline-stereo.wav", f"{PREFIX}/metadata.json"]
+    # audio quality does not depend on the analysis
+    names = [f"{PREFIX}/{n}" for n in ("baseline-stereo.wav", "metadata.json", "quality.json")]
+    assert w.storage.list(PREFIX) == names
 
 
 def test_mismatched_metadata_uuid_fails(tmp_path: Path, fakes: Fakes) -> None:
@@ -512,3 +514,57 @@ def test_entrypoint_only_admits_rec_controller(tmp_path: Path, monkeypatch: pyte
     __main__.main()
     assert seen["http"] == ("allow", {"rec-controller"})
     assert seen["ssl_cert_reqs"] == ssl.CERT_REQUIRED
+
+
+def test_quality_is_written_before_insights_ready(tmp_path: Path, fakes: Fakes) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+
+    def ready_sent(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/internal/events":
+            AudioQuality.model_validate_json(w.storage.get(f"{PREFIX}/quality.json"))
+        return api(req)
+
+    w.client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(ready_sent), base_url="https://api")
+    asyncio.run(w.process(UUID))
+    assert [r[2].get("type") for r in api.requests] == [None, "insights_ready"]
+
+
+def test_failing_quality_does_not_touch_the_analysis(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(data: bytes) -> None:
+        raise ValueError("bad audio")
+
+    monkeypatch.setattr(quality, "measure", boom)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    assert [r[2].get("type") for r in api.requests] == [None, "insights_ready"]
+    assert not w.storage.path(f"{PREFIX}/quality.json").exists()
+
+
+def test_stuck_quality_holds_back_publishing_only_briefly(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+
+    def stuck(data: bytes) -> None:
+        release.wait(10)
+        raise TimeoutError
+
+    monkeypatch.setattr(quality, "measure", stuck)
+    monkeypatch.setattr(app_module, "QUALITY_WAIT_S", 0.05)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+
+    async def main() -> None:
+        async with asyncio.timeout(5):
+            await w.process(UUID)
+        assert [r[2].get("type") for r in api.requests] == [None, "insights_ready"]
+        release.set()
+
+    asyncio.run(main())

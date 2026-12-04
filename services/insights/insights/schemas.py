@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from insights.storage import UUID_RE
 
@@ -128,6 +128,45 @@ class Insights(_Model):
     turns: list[Turn]
     models: Models
     processing_ms: Count
+
+
+# quality.json (insights-worker) and rtp-<leg>.json (rec-controller); docs/QUALITY.md.
+Dbfs = Annotated[float, Field(ge=-100, le=0)]
+QualityFlag = Literal["no_signal", "low_level", "high_level", "clipping", "noisy"]
+
+
+class ChannelQuality(_Model):
+    speech_s: Seconds
+    speech_level_dbfs: Dbfs | None
+    peak_dbfs: Dbfs | None
+    noise_floor_dbfs: Dbfs | None
+    clipped_samples: Count
+    clipped_share: Annotated[float, Field(ge=0, le=1)] | None
+    flags: list[QualityFlag]
+
+
+class Span(_Model):
+    t: Seconds
+    len_s: Seconds
+
+
+class AudioQuality(_Model):
+    caller: ChannelQuality
+    agent: ChannelQuality
+    long_silences: Annotated[list[Span], Field(max_length=50)]
+    long_silence_s: Seconds
+    talk_over_count: Count
+    talk_over_s: Seconds
+
+
+# The rtp_audio_<name> channel variables of FreeSWITCH v1.11.4 (switch_core_media.c set_stats).
+RtpStatName = Literal[
+    "in_raw_bytes", "in_media_bytes", "in_packet_count", "in_media_packet_count", "in_skip_packet_count",
+    "in_jitter_packet_count", "in_dtmf_packet_count", "in_cng_packet_count", "in_flush_packet_count",
+    "in_largest_jb_size", "in_jitter_min_variance", "in_jitter_max_variance", "in_jitter_loss_rate",
+    "in_jitter_burst_rate", "in_mean_interval", "in_flaw_total", "in_quality_percentage", "in_mos",
+]  # fmt: skip
+RtpStats = TypeAdapter(dict[RtpStatName, Annotated[float, Field(ge=0, allow_inf_nan=False)]])
 
 
 class _CallStarted(_Model):
