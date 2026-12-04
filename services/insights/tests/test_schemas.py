@@ -1,7 +1,7 @@
 from typing import Any
 
 import pytest
-from insights.schemas import Event, Insights, Metadata, Scenario, TapStats
+from insights.schemas import AudioQuality, Event, Insights, Metadata, RtpStats, Scenario, TapStats
 from pydantic import ValidationError
 
 UUID = "0b0f2c9e-6a57-4f1e-9c55-1f0a6f0d9a11"
@@ -117,3 +117,37 @@ def test_scenario_rejects_unsafe_id_and_voice() -> None:
     for patch in ({"id": "a b"}, {"id": "../a"}, {"voices": {"caller": "-x", "agent": "a"}}):
         with pytest.raises(ValidationError):
             Scenario.model_validate(ok | patch)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"in_evil": 1}',
+        b'{"in_mos": -1}',
+        b'{"in_mos": NaN}',
+        b'{"in_mos": Infinity}',
+        b'{"in_mos": "4.2x"}',
+        b"[]",
+    ],
+)
+def test_rtp_stats_reject_what_freeswitch_never_writes(raw: bytes) -> None:
+    with pytest.raises(ValidationError):
+        RtpStats.validate_json(raw)
+
+
+def test_audio_quality_rejects_non_finite_and_unknown() -> None:
+    channel = {
+        "speech_s": 1, "speech_level_dbfs": -20, "peak_dbfs": -3, "noise_floor_dbfs": -60,
+        "clipped_samples": 0, "clipped_share": 0, "flags": [],
+    }  # fmt: skip
+    good = {"caller": channel, "agent": channel, "long_silences": [], "long_silence_s": 0,
+            "talk_over_count": 0, "talk_over_s": 0}  # fmt: skip
+    AudioQuality.model_validate(good)
+    for bad in (
+        {**good, "caller": {**channel, "speech_level_dbfs": float("nan")}},
+        {**good, "caller": {**channel, "peak_dbfs": 3}},
+        {**good, "caller": {**channel, "flags": ["excellent"]}},
+        {**good, "score": 5},
+    ):
+        with pytest.raises(ValidationError):
+            AudioQuality.model_validate(bad)

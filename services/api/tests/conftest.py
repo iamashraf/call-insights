@@ -66,6 +66,8 @@ class Env:
                 storage=self.storage,
                 call_prefix=call_prefix,
                 parse_insights=json.loads,
+                parse_rtp=json.loads,
+                parse_quality=json.loads,
                 redact=lambda s: s.replace("4111111111111111", "[CARD]"),
                 run_scenario=run_scenario,
                 scenarios_dir=self.scenarios,
