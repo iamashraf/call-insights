@@ -11,7 +11,8 @@ PODMAN=${PODMAN:-podman}
 IMG=localhost/call-insights-pki
 : "${HOST_LAN_IP:?set HOST_LAN_IP in .env}"
 lan="IP:$HOST_LAN_IP,IP:127.0.0.1,DNS:localhost"
-SERVICES="kamailio:$lan freeswitch tap-receiver insights-worker api ui:$lan rec-controller scenario-runner host-proxy:DNS:host.containers.internal"
+web="IP:127.0.0.1,DNS:localhost,DNS:call-analytics.localhost"
+SERVICES="kamailio:$lan freeswitch tap-receiver insights-worker api ui:$web rec-controller scenario-runner host-proxy:DNS:host.containers.internal"
 
 rotate=0
 [ "${1:-}" = --rotate ] && rotate=1
