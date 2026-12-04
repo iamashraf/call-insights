@@ -9,7 +9,7 @@ EXPECTED = {  # amendment 10 and spec B.6.8
     "password-reset": ("resolved", "flat"),
     "cancel-service": ("unresolved", "worsened"),
     "fraud-alert": ("resolved", "improved"),
-    "late-delivery-sarcastic": ("escalated", "worsened"),
+    "late-delivery-sarcastic": ("escalated", "flat"),
     "ivr-loop": ("resolved", "worsened"),
 }
 
