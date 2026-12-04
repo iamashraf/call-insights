@@ -117,3 +117,9 @@ def test_chat_bad_envelope_does_not_leak(monkeypatch: pytest.MonkeyPatch) -> Non
     with pytest.raises(clients.LLMOutputError):
         asyncio.run(clients.chat_json([], Out))
     assert len(calls) == 3  # chat_json still retries a bad envelope once
+
+
+def test_chat_reply_repr_hides_content() -> None:
+    reply = clients.ChatReply(content="my private words", prompt_tokens=1, reply_tokens=2)
+    assert "private" not in repr(reply) and "private" not in str(reply)
+    assert reply.content == "my private words"

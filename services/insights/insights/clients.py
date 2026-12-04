@@ -4,7 +4,7 @@ import os
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from insights import tls
 from insights.redact import redact
@@ -35,7 +35,7 @@ class _Chat(BaseModel):
 
 
 class ChatReply(BaseModel):
-    content: str
+    content: str = Field(repr=False)  # raw model output
     prompt_tokens: int | None
     reply_tokens: int | None
 
