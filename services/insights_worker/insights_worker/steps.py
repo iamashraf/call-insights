@@ -68,7 +68,8 @@ async def run_step[T: BaseModel](
         reply: clients.ChatReply | None = None
         parsed: T | None = None
         checks: list[QuoteCheck] = []
-        error = failure = None  # error goes to the trace, failure (a class name) to the log
+        error: str | None = None  # for the trace
+        failure: str | None = None  # a class name, for the log
         too_long = False
         try:
             reply = await clients.chat(prompt, schema)

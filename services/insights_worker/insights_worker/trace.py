@@ -18,7 +18,8 @@ from insights.schemas import (
 )
 
 _MAX_ITEMS = 200  # list items inside `parsed`
-_MAX_KEYS = 50
+_MAX_KEYS = 1000  # nested dict keys, e.g. one score per turn; more turns than the context holds
+_MAX_PARSED_KEYS = 50  # top level of `parsed`, the schema bound
 
 
 def _clean(value: Any, limit: int = MAX_TRACE_TEXT) -> Any:
@@ -26,7 +27,7 @@ def _clean(value: Any, limit: int = MAX_TRACE_TEXT) -> Any:
     if isinstance(value, str):
         return redact(value)[:limit]
     if isinstance(value, dict):
-        return {k[:MAX_WHY]: _clean(v, limit) for k, v in list(value.items())[:_MAX_KEYS]}
+        return {redact(k)[:MAX_WHY]: _clean(v, limit) for k, v in list(value.items())[:_MAX_KEYS]}
     if isinstance(value, list):
         return [_clean(v, limit) for v in value[:_MAX_ITEMS]]
     return value
@@ -46,7 +47,8 @@ class TraceLog:
         if fields["prompt"] is not None:
             fields["prompt"] = _clean(fields["prompt"][:MAX_PROMPT_MESSAGES])
         fields["reply"] = _clean(fields["reply"])
-        fields["parsed"] = _clean(fields["parsed"])
+        if fields["parsed"] is not None:
+            fields["parsed"] = _clean(dict(list(fields["parsed"].items())[:_MAX_PARSED_KEYS]))
         fields["error"] = _clean(fields["error"], MAX_ERROR)
         limits = {"turn": MAX_TURN_ID, "words": MAX_WORDS, "why": MAX_WHY, "ok": 0}
         fields["quote_checks"] = [

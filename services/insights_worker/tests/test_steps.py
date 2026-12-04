@@ -235,3 +235,16 @@ def test_trace_log_redacts_every_string() -> None:
         error=pii,
     )  # fmt: skip
     assert "a@b.co" not in log.build("ready").model_dump_json()
+
+
+def test_nested_parsed_dicts_keep_every_turn_and_redact_keys() -> None:
+    log = TraceLog(UUID)
+    scores = {f"t{i}": 0.5 for i in range(500)}
+    log.add(
+        step="sentiment", attempt=1, model="m", prompt=None, reply=None,
+        parsed={"turn_sentiment": scores, "by": {"a@b.co": 1}}, started_at="2026-12-02T10:00:00Z",
+        duration_ms=1, prompt_tokens=None, reply_tokens=None, quote_checks=[], counts={}, error=None,
+    )  # fmt: skip
+    parsed = log.records[0].parsed
+    assert parsed is not None and parsed["turn_sentiment"] == scores
+    assert parsed["by"] == {"[EMAIL]": 1}
