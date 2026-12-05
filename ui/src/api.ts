@@ -20,6 +20,9 @@ const callItem = z.object({
   overall_sentiment: nullable(z.number()),
   dominant_tone: nullable(z.string()),
   summary_short: nullable(z.string()),
+  reason_category: nullable(z.string()),
+  needs_review: nullable(z.boolean()),
+  analysis_version: nullable(z.number()),
 });
 
 const liveTurn = z.object({
@@ -34,10 +37,26 @@ const liveTurn = z.object({
   tone_conf: nullable(z.number()),
 });
 
+const stepName = z.enum(["sentiment", "summary", "reason", "outcome", "next_steps", "key_moments", "scorecard"]);
+const quote = z.object({ turn: z.number(), words: z.string() });
+const finding = z.object({
+  evidence: z.enum(["quoted", "unsupported", "no_line", "not_found", "not_applicable", "failed"]),
+  quotes: z.array(quote),
+});
+const findings = z.object({
+  reason: finding.extend({ category: nullable(z.string()), text: z.string() }),
+  outcome: finding.extend({ value: nullable(z.string()) }),
+  next_steps: z.array(finding.extend({ text: z.string() })),
+  key_moments: z.array(finding.extend({ t: nullable(z.number()), type: z.string(), note: z.string() })),
+  scorecard: z.array(finding.extend({ item: z.string(), answer: nullable(z.string()) })),
+  failed_steps: z.array(stepName),
+  needs_review: z.array(z.string()),
+});
+
 const insights = z.object({
-  summary: z.string(),
+  summary: nullable(z.string()),
   reason: z.string(),
-  outcome: z.string(),
+  outcome: nullable(z.string()),
   next_steps: z.array(z.string()),
   caller_sentiment: z.object({
     start: z.number(),
@@ -52,6 +71,84 @@ const insights = z.object({
   ),
   key_moments: z.array(z.object({ t: z.number(), type: z.string(), note: z.string() })),
   turns: z.array(liveTurn.omit({ turn_id: true })),
+  findings: findings.nullish(), // null or absent: analysed before findings existed
+});
+
+const traceRecord = z.object({
+  step: z.union([stepName, z.enum(["transcription", "tone"])]),
+  attempt: z.number(),
+  model: z.string(),
+  prompt: nullable(z.array(z.record(z.string(), z.string()))),
+  reply: nullable(z.string()),
+  parsed: nullable(z.record(z.string(), z.unknown())),
+  started_at: z.string(),
+  duration_ms: z.number(),
+  prompt_tokens: nullable(z.number()),
+  reply_tokens: nullable(z.number()),
+  quote_checks: z.array(
+    z.object({ turn: z.string(), words: z.string(), ok: z.boolean(), why: nullable(z.string()) }),
+  ),
+  counts: z.record(z.string(), z.number()),
+  error: nullable(z.string()),
+});
+const trace = z.object({
+  call_uuid: z.string(),
+  started_at: z.string(),
+  result: z.enum(["ready", "failed"]),
+  records: z.array(traceRecord),
+});
+const traceResponse = z.object({ trace: nullable(trace), failed_trace: nullable(trace) });
+
+const count = z.object({ key: z.string(), count: z.number(), unsupported: z.number() });
+const dashboard = z.object({
+  calls: z.number(),
+  needs_review: z.number(),
+  resolved_share: nullable(z.number()),
+  outcomes_known: z.number(),
+  average_sentiment: nullable(z.number()),
+  sentiment_calls: z.number(),
+  not_categorised: z.number(),
+  unknown_outcomes: z.number(),
+  reasons: z.array(count),
+  outcomes: z.array(count),
+  sentiment_by_day: z.array(z.object({ day: z.string(), average: z.number(), calls: z.number() })),
+  scorecard: z.array(
+    z.object({
+      item: z.string(),
+      label: z.string(),
+      passed: z.number(),
+      missed: z.number(),
+      unsupported: z.number(),
+      rate: nullable(z.number()),
+    }),
+  ),
+});
+
+// FreeSWITCH rtp_audio_in_* stats of one leg; null when unavailable.
+const rtpStats = nullable(
+  z.object({ stats: z.record(z.string(), z.number()), answered_s: z.number(), flaws_verified: z.boolean() }),
+);
+const channelQuality = z.object({
+  speech_s: z.number(),
+  speech_level_dbfs: nullable(z.number()),
+  peak_dbfs: nullable(z.number()),
+  noise_floor_dbfs: nullable(z.number()),
+  clipped_samples: z.number(),
+  clipped_share: nullable(z.number()),
+  flags: z.array(z.string()),
+});
+const quality = z.object({
+  network: z.object({ caller: rtpStats, agent: rtpStats }),
+  audio: nullable(
+    z.object({
+      caller: channelQuality,
+      agent: channelQuality,
+      long_silences: z.array(z.object({ t: z.number(), len_s: z.number() })),
+      long_silence_s: z.number(),
+      talk_over_count: z.number(),
+      talk_over_s: z.number(),
+    }),
+  ),
 });
 
 const callDetail = z.object({
@@ -59,6 +156,8 @@ const callDetail = z.object({
   insights: nullable(insights),
   live_turns: z.array(liveTurn),
   summary: nullable(z.string()),
+  // Bad quality data must not cost the rest of the call: it becomes "unavailable".
+  quality: nullable(quality).catch(null),
 });
 
 const scenario = z.object({
@@ -105,6 +204,22 @@ export type CallItem = z.infer<typeof callItem>;
 export type Turn = z.infer<typeof liveTurn>;
 export type Insights = z.infer<typeof insights>;
 export type CallDetail = z.infer<typeof callDetail>;
+export type StepName = z.infer<typeof stepName>;
+export type Quote = z.infer<typeof quote>;
+export type Findings = z.infer<typeof findings>;
+export type Trace = z.infer<typeof trace>;
+export type TraceRecord = z.infer<typeof traceRecord>;
+export type TraceResponse = z.infer<typeof traceResponse>;
+export type Dashboard = z.infer<typeof dashboard>;
+export type CallFilter = {
+  needs_review?: true;
+  reason?: string;
+  outcome?: string;
+  day?: string;
+  scorecard_missed?: string;
+};
+export type Quality = z.infer<typeof quality>;
+export type ChannelQuality = z.infer<typeof channelQuality>;
 export type Scenario = z.infer<typeof scenario>;
 export type LiveEvent = z.infer<typeof liveEvent>;
 
@@ -167,11 +282,14 @@ export const api = {
     await send("POST", "/api/auth/logout");
     csrfToken = "";
   },
-  calls(limit: number, auto: boolean, source?: string) {
-    const query = new URLSearchParams({ limit: String(limit), ...(source && { source }) });
+  calls(limit: number, auto: boolean, filter: CallFilter & { source?: string } = {}) {
+    const query = new URLSearchParams({ limit: String(limit) });
+    for (const [key, value] of Object.entries(filter)) query.set(key, String(value));
     return get(`/api/calls?${query.toString()}`, z.array(callItem), auto);
   },
   call: (uuid: string, auto: boolean) => get(`/api/calls/${uuid}`, callDetail, auto),
+  trace: (uuid: string, auto: boolean) => get(`/api/calls/${uuid}/trace`, traceResponse, auto),
+  dashboard: (auto: boolean) => get("/api/dashboard", dashboard, auto),
   audioUrl: (uuid: string) => `/api/calls/${uuid}/audio`,
   scenarios: (auto: boolean) => get("/api/scenarios", z.array(scenario), auto),
   async run(id: string) {

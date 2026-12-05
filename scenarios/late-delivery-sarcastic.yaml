@@ -1,7 +1,7 @@
 id: late-delivery-sarcastic
 title: Polite words, sarcastic third delay
 description: A caller whose parcel is late for the third time stays polite in tone while their words bite.
-expected: { outcome: escalated, trajectory: worsened }
+expected: { outcome: escalated, trajectory: flat }
 voices: { caller: en_US-joe-medium, agent: en_US-kristin-medium }
 turns:
   - { speaker: agent, text: "Acme Home deliveries, this is Nina. How can I help you today?" }

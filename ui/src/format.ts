@@ -6,6 +6,9 @@ export function clock(seconds: number | null): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
+/** "account_access" reads as "Account access". */
+export const label = (key: string) => key.charAt(0).toUpperCase() + key.slice(1).replaceAll("_", " ");
+
 export function sourceName(source: string): string {
   if (source === "softphone") return "Softphone call";
   if (source.startsWith("scenario:")) return `Scenario call: ${source.slice("scenario:".length)}`;

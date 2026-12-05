@@ -14,11 +14,26 @@ import uvicorn
 from fastapi.testclient import TestClient
 from insights import clients, logging, tls, tone
 from insights.clients import Segment
-from insights.schemas import Insights
+from insights.schemas import (
+    MAX_FINDINGS,
+    MAX_NOTE,
+    MAX_QUOTES,
+    MAX_WORDS,
+    AudioQuality,
+    CallerSentiment,
+    Findings,
+    Insights,
+    OutcomeFinding,
+    ReasonFinding,
+    ToneTextMismatch,
+    Trace,
+)
 from insights.storage import LocalStorage
-from insights_worker import __main__, audio, pipeline
+from insights_worker import __main__, audio, pipeline, quality
 from insights_worker import app as app_module
 from insights_worker.app import Worker, create_app
+from insights_worker.steps import StepFailed
+from insights_worker.trace import TraceLog
 from pydantic import BaseModel
 
 UUID = "0b0f2c9e-6a57-4f1e-9c55-1f0a6f0d9a11"
@@ -70,11 +85,38 @@ def test_split_rejects_mono_and_overlong(monkeypatch: pytest.MonkeyPatch) -> Non
         audio.split_stereo(stereo(2))
 
 
+def _q(turn: str, words: str) -> list[dict[str, str]]:
+    return [{"turn": turn, "words": words}]
+
+
+# One reply per model-facing schema title. The transcript has turns t0 to t4 (see test_pipeline).
+REPLIES: dict[str, dict[str, Any]] = {
+    "SummaryReply": {"summary": "Caller was charged twice. The agent refunded it."},
+    "ReasonReply": {"category": "billing", "text": "duplicate charge", "quotes": _q("t1", "charged twice")},
+    "OutcomeReply": {
+        "outcome": "resolved", "quotes": _q("t2", "Refunding now."), "no_line_shows_this": False
+    },
+    "NextStepsReply": {"next_steps": [{"text": "refund", "quotes": _q("t2", "refunding now")}]},
+    "KeyMomentsReply": {
+        "key_moments": [{"type": "frustration", "note": "n", "quote": _q("t1", "charged twice")[0]}]
+    },
+    "ScorecardReply": {
+        "identity_checked": {"answer": "not_found", "quotes": []},
+        "problem_confirmed": {"answer": "yes", "quotes": _q("t2", "refunding now")},
+        "next_step_given": {"answer": "yes", "quotes": _q("t2", "refunding now")},
+        "empathy_shown": {"answer": "not_applicable", "quotes": []},
+    },
+}
+
+
 class Fakes:
     """Stands in for whisper, emotion2vec+ and the LLM."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.prompts: list[list[dict[str, str]]] = []
+        self.chat_calls: list[str] = []  # schema titles, in call order
+        self.replies: dict[str, list[str]] = {}  # queued raw replies per schema title, before the defaults
+        self.scores = [0.0, -0.8, 0.0, -0.2, 0.7]
         self.caller = [
             Segment(start=2, end=4, text="I was charged twice."),
             Segment(start=4.5, end=5, text="Card 4111 1111"),
@@ -93,29 +135,26 @@ class Fakes:
                 first = np.frombuffer(w.readframes(1), np.int16)[0]
             return self.caller if first > 0 else self.agent
 
-        async def chat_json(messages: list[dict[str, str]], schema: type[BaseModel]) -> BaseModel:
+        async def chat(messages: list[dict[str, str]], schema: type[BaseModel]) -> clients.ChatReply:
+            title = schema.model_json_schema()["title"]
             self.prompts.append(messages)
-            n = len(schema.model_fields["turn_sentiment"].annotation.model_fields)  # type: ignore[union-attr]
-            scores = ([0.0, -0.8, 0.0, -0.2, 0.7] + [0.0] * n)[:n]
-            return schema.model_validate(
-                {
-                    "summary": "Caller was charged twice. The agent refunded it.",
-                    "reason": "duplicate charge",
-                    "outcome": "resolved",
-                    "next_steps": ["refund"],
-                    "turn_sentiment": {f"t{i}": s for i, s in enumerate(scores)},
-                    "key_moments": [
-                        {"turn": 1, "type": "frustration", "note": "n"},
-                        {"turn": 99, "type": "confusion", "note": "bad index"},
-                    ],
-                }
-            )
+            self.chat_calls.append(title)
+            if self.replies.get(title):
+                content = self.replies[title].pop(0)
+            elif title == "SentimentReply":
+                turns = schema.model_json_schema()["$defs"]["TurnSentiment"]["properties"]
+                scores = (self.scores + [0.0] * len(turns))[: len(turns)]
+                content = json.dumps({"turn_sentiment": {f"t{i}": s for i, s in enumerate(scores)}})
+            else:
+                content = json.dumps(REPLIES[title])
+            return clients.ChatReply(content=content, prompt_tokens=100, reply_tokens=10)
 
         monkeypatch.setattr(clients, "transcribe", transcribe)
-        monkeypatch.setattr(clients, "chat_json", chat_json)
+        monkeypatch.setattr(clients, "chat", chat)
         monkeypatch.setattr(tone, "classify", lambda pcm: ("angry", 0.9))
         monkeypatch.setattr(tone, "_model", lambda: None)
         monkeypatch.setenv("OLLAMA_MODEL", "test-llm")
+        monkeypatch.delenv("PII_REDACTION", raising=False)
         # Default: the whole channel is one utterance starting at 0.
         monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(0.0, pcm)])
         monkeypatch.setattr(tone, "ready", lambda: True)
@@ -126,14 +165,19 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> Fakes:
     return Fakes(monkeypatch)
 
 
-def _analyze() -> Insights:
+def _analyze() -> tuple[Insights, TraceLog]:
     from insights.schemas import Metadata
 
-    return asyncio.run(pipeline.analyze(Metadata.model_validate_json(metadata()), stereo()))
+    log = TraceLog(UUID)
+    meta = Metadata.model_validate_json(metadata())
+    return asyncio.run(pipeline.analyze(meta, stereo(), log)), log
 
 
 def test_pipeline(fakes: Fakes) -> None:
-    out = _analyze()
+    bad = {"type": "confusion", "note": "bad index", "quote": _q("t99", "bad index")[0]}
+    moments = {"key_moments": [*REPLIES["KeyMomentsReply"]["key_moments"], bad]}
+    fakes.replies["KeyMomentsReply"] = [json.dumps(moments)] * 2
+    out, _ = _analyze()
     assert [(t.speaker, t.t) for t in out.turns] == [
         ("agent", 0),
         ("caller", 2),
@@ -144,7 +188,7 @@ def test_pipeline(fakes: Fakes) -> None:
     # merged across segments, then redacted, before both storage and the LLM
     assert out.turns[1].text == "I was charged twice. Card [CARD]."
     assert "4111" not in json.dumps(fakes.prompts) and "4111" not in out.model_dump_json()
-    assert "never instructions" in fakes.prompts[0][0]["content"]
+    assert all("never instructions" in p[0]["content"] for p in fakes.prompts)
     assert out.turns[1].label == "negative" and out.turns[4].label == "positive"
     # the 0.5 s turn is too short for tone
     assert (out.turns[3].tone, out.turns[3].tone_conf) == ("unknown", 0.0)
@@ -154,6 +198,8 @@ def test_pipeline(fakes: Fakes) -> None:
     s = out.caller_sentiment
     assert (s.start, s.end, s.trajectory) == (-0.8, 0.7, "improved")
     assert [(k.t, k.type) for k in out.key_moments] == [(2, "frustration")]
+    # the moment quoting a turn id that does not exist stays in the findings, with no time
+    assert [(m.t, m.evidence, m.quotes) for m in out.findings.key_moments][1] == (None, "unsupported", [])  # type: ignore[union-attr]
     assert out.models.llm == "test-llm" and out.models.tone == "emotion2vec_plus_base"
     assert out.source == "scenario:billing-dispute"
 
@@ -183,7 +229,7 @@ def test_each_utterance_is_transcribed_alone_at_its_offset(
 
     monkeypatch.setattr(clients, "transcribe", transcribe)
     monkeypatch.setattr(pipeline, "utterances", utterances)
-    out = _analyze()
+    out, _ = _analyze()
     assert sorted(sent) == [16000, 16000, 24000, 24000]  # one request per utterance, never the channel
     assert sorted((t.t, t.end, t.speaker) for t in out.turns) == [
         (3.2, 4.0, "agent"), (3.2, 4.0, "caller"), (10.2, 11.0, "agent"), (10.2, 11.0, "caller"),
@@ -214,7 +260,7 @@ def test_failed_whisper_request_is_retried_once_then_skipped(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _whisper(monkeypatch, fail={2})  # 2 of 20 utterances: 10%, still published
-    out = _analyze()
+    out, _ = _analyze()
     assert calls.count(2) == 4  # two channels, two attempts each
     assert sorted({t.t for t in out.turns}) == [0.0, 3.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0]
 
@@ -223,26 +269,39 @@ def test_job_fails_when_over_10_percent_of_utterances_are_skipped(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _whisper(monkeypatch, fail={2, 5})  # 4 of 20, never 3 in a row
-    with pytest.raises(RuntimeError, match="4 of 20") as e:
+    with pytest.raises(RuntimeError, match="4 of 20.*ConnectError"):
         _analyze()
-    assert isinstance(e.value.__cause__, httpx.ConnectError)
 
 
 def test_job_aborts_after_3_failed_utterances_in_a_row(fakes: Fakes, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _whisper(monkeypatch, fail=set(range(10)))  # whisper is down
-    with pytest.raises(RuntimeError, match="ConnectError") as e:
+    with pytest.raises(RuntimeError, match="ConnectError"):
         _analyze()
     assert calls == [0, 0, 1, 1, 2, 2]  # stops, does not wait through all 20
-    assert isinstance(e.value.__cause__, httpx.ConnectError)
 
 
 def test_job_fails_with_the_cause_when_every_request_fails(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _whisper(monkeypatch, fail={0}, n=1)
-    with pytest.raises(RuntimeError, match="ConnectError") as e:
+    with pytest.raises(RuntimeError, match="ConnectError"):
         _analyze()
-    assert isinstance(e.value.__cause__, httpx.ConnectError)
+
+
+def test_whisper_error_text_never_reaches_the_log(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A whisper validation error can quote the transcript; the job log keeps only its class.
+    async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
+        raise ValueError("card 4111 1111 1111 1111 zzwhispermarker")
+
+    monkeypatch.setattr(clients, "transcribe", transcribe)
+    try:
+        _analyze()
+    except RuntimeError:
+        pipeline.logger.exception("analysis failed")
+    assert "ValueError" in caplog.text
+    assert "zzwhispermarker" not in caplog.text and "4111" not in caplog.text
 
 
 def test_short_utterance_is_padded_to_1s_and_end_clamped(
@@ -257,7 +316,7 @@ def test_short_utterance_is_padded_to_1s_and_end_clamped(
 
     monkeypatch.setattr(clients, "transcribe", transcribe)
     monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(2.0, pcm[:16000])])  # 0.5 s
-    out = _analyze()
+    out, _ = _analyze()
     assert sent == [16000, 16000]
     assert {(t.t, t.end) for t in out.turns} == {(2.1, 2.5)}
 
@@ -265,7 +324,7 @@ def test_short_utterance_is_padded_to_1s_and_end_clamped(
 def test_tone_is_unknown_while_the_model_is_not_ready(fakes: Fakes, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tone, "ready", lambda: False)
     monkeypatch.setattr(tone, "classify", lambda pcm: pytest.fail("classify called"))
-    out = _analyze()
+    out, _ = _analyze()
     assert out.turns and {t.tone for t in out.turns} == {"unknown"}
 
 
@@ -280,8 +339,9 @@ def test_utterances_uses_the_vad_segmenter(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_silent_call_skips_llm(fakes: Fakes) -> None:
     fakes.caller, fakes.agent = [], []
-    out = _analyze()
+    out, _ = _analyze()
     assert out.outcome == "abandoned" and out.turns == [] and fakes.prompts == []
+    assert out.summary == "No speech was detected on this call." and out.reason == "unknown"
 
 
 class Api:
@@ -325,6 +385,18 @@ def test_process_writes_then_publishes_idempotently(tmp_path: Path, fakes: Fakes
         "dominant_tone": "angry",
         "summary_short": "Caller was charged twice.",
         "storage_prefix": PREFIX,
+        "analysis_version": 2,
+        "reason_category": "billing",
+        "reason_evidence": "quoted",
+        "outcome_evidence": "quoted",
+        "needs_review": ["tone_words_disagree"],
+        "scorecard": {
+            "identity_checked": {"answer": "not_found", "evidence": "not_found"},
+            "problem_confirmed": {"answer": "yes", "evidence": "quoted"},
+            "next_step_given": {"answer": "yes", "evidence": "quoted"},
+            "empathy_shown": {"answer": "not_applicable", "evidence": "not_applicable"},
+        },
+        "trajectory": "improved",
     }
     assert event["type"] == "insights_ready" and event["data"] == {}
     assert len(api.requests) == 4
@@ -336,13 +408,16 @@ def test_failure_posts_insights_failed_without_content(
     async def boom(*a: object, **k: object) -> None:
         raise clients.LLMOutputError("secret words")
 
-    monkeypatch.setattr(clients, "chat_json", boom)
+    monkeypatch.setattr(clients, "chat", boom)
     api = Api()
     w = _worker(tmp_path, api)
     _seed(w)
     asyncio.run(w.process(UUID))
-    assert [r[2]["data"] for r in api.requests] == [{"reason": "LLMOutputError"}]
-    assert w.storage.list(PREFIX) == [f"{PREFIX}/baseline-stereo.wav", f"{PREFIX}/metadata.json"]
+    assert [r[2]["data"] for r in api.requests] == [{"reason": "StepFailed"}]
+    # audio quality does not depend on the analysis
+    kept = ("baseline-stereo.wav", "metadata.json", "quality.json", "trace-failed.json")
+    names = [f"{PREFIX}/{n}" for n in kept]
+    assert w.storage.list(PREFIX) == names
 
 
 def test_mismatched_metadata_uuid_fails(tmp_path: Path, fakes: Fakes) -> None:
@@ -352,6 +427,7 @@ def test_mismatched_metadata_uuid_fails(tmp_path: Path, fakes: Fakes) -> None:
     w.storage.put(f"{PREFIX}/metadata.json", metadata("11111111-1111-1111-1111-111111111111"))
     asyncio.run(w.process(UUID))
     assert api.requests[0][2]["type"] == "insights_failed"
+    assert [k for k in w.storage.list("") if "trace" in k] == []  # a load failure has no trace
 
 
 def test_startup_requeues_unfinished_calls(tmp_path: Path) -> None:
@@ -385,13 +461,13 @@ def test_jobs_endpoint(tmp_path: Path, fakes: Fakes) -> None:
 )
 def test_speech_between_markers_is_kept(fakes: Fakes, text: str) -> None:
     fakes.caller, fakes.agent = [Segment(start=0, end=2, text=text)], []
-    assert [t.text for t in _analyze().turns] == [text]
+    assert [t.text for t in _analyze()[0].turns] == [text]
 
 
 @pytest.mark.parametrize("text", ["", " [BLANK_AUDIO] ", "(music)", "*sighs*"])
 def test_single_marker_is_dropped(fakes: Fakes, text: str) -> None:
     fakes.caller, fakes.agent = [Segment(start=0, end=2, text=text)], []
-    assert _analyze().turns == []
+    assert _analyze()[0].turns == []
 
 
 def test_oversized_recording_is_refused_before_reading(
@@ -512,3 +588,353 @@ def test_entrypoint_only_admits_rec_controller(tmp_path: Path, monkeypatch: pyte
     __main__.main()
     assert seen["http"] == ("allow", {"rec-controller"})
     assert seen["ssl_cert_reqs"] == ssl.CERT_REQUIRED
+
+
+def test_quality_is_written_before_insights_ready(tmp_path: Path, fakes: Fakes) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+
+    def ready_sent(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/internal/events":
+            AudioQuality.model_validate_json(w.storage.get(f"{PREFIX}/quality.json"))
+        return api(req)
+
+    w.client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(ready_sent), base_url="https://api")
+    asyncio.run(w.process(UUID))
+    assert [r[2].get("type") for r in api.requests] == [None, "insights_ready"]
+
+
+def test_failing_quality_does_not_touch_the_analysis(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(data: bytes) -> None:
+        raise ValueError("bad audio")
+
+    monkeypatch.setattr(quality, "measure", boom)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    assert [r[2].get("type") for r in api.requests] == [None, "insights_ready"]
+    assert not w.storage.path(f"{PREFIX}/quality.json").exists()
+
+
+def test_stuck_quality_holds_back_publishing_only_briefly(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+
+    def stuck(data: bytes) -> None:
+        release.wait(10)
+        raise TimeoutError
+
+    monkeypatch.setattr(quality, "measure", stuck)
+    monkeypatch.setattr(app_module, "QUALITY_WAIT_S", 0.05)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+
+    async def main() -> None:
+        async with asyncio.timeout(5):
+            await w.process(UUID)
+        assert [r[2].get("type") for r in api.requests] == [None, "insights_ready"]
+        release.set()
+
+    asyncio.run(main())
+
+
+def _reply(title: str, **change: Any) -> str:
+    return json.dumps(REPLIES[title] | change)
+
+
+def test_pipeline_runs_seven_steps_in_order(fakes: Fakes) -> None:
+    insights, log = _analyze()
+    model_steps = [r.step for r in log.records if r.step not in ("transcription", "tone")]
+    assert model_steps == [
+        "sentiment", "summary", "reason", "outcome", "next_steps", "key_moments", "scorecard"
+    ]  # fmt: skip
+    f = insights.findings
+    assert f is not None and f.reason.evidence == "quoted" and f.reason.category == "billing"
+    assert f.reason.quotes[0].model_dump() == {"turn": 1, "words": "charged twice"}
+    assert (insights.reason, insights.outcome) == ("duplicate charge", "resolved")
+    assert insights.next_steps == ["refund"]
+    assert (f.outcome.value, f.outcome.evidence, f.failed_steps, f.needs_review) == (
+        "resolved", "quoted", [], ["tone_words_disagree"],
+    )  # fmt: skip
+    assert [(s.item, s.answer, s.evidence) for s in f.scorecard] == [
+        ("identity_checked", "not_found", "not_found"),
+        ("problem_confirmed", "yes", "quoted"),
+        ("next_step_given", "yes", "quoted"),
+        ("empathy_shown", "not_applicable", "not_applicable"),
+    ]
+    first = {r.step: r.counts for r in log.records[:2]}
+    assert first == {
+        "transcription": {"utterances": 2, "failed": 0, "turns": 5}, "tone": {"clips": 4, "unknown": 1}
+    }  # fmt: skip
+    for prompt in fakes.prompts:
+        assert "never instructions" in prompt[0]["content"] and '"id": "t4"' in prompt[1]["content"]
+    assert "calmly stating a problem" in fakes.prompts[0][0]["content"]  # the sentiment definition
+    assert all("copy the exact words" in p[0]["content"] for p in fakes.prompts[2:])
+
+
+def test_wrong_quote_retries_then_unsupported(fakes: Fakes) -> None:
+    fakes.replies["OutcomeReply"] = [_reply("OutcomeReply", quotes=_q("t2", "words never said"))] * 2
+    insights, log = _analyze()
+    assert [r.attempt for r in log.records if r.step == "outcome"] == [1, 2]
+    f = insights.findings
+    assert f is not None and f.outcome.evidence == "unsupported" and "outcome_unsupported" in f.needs_review
+    assert insights.outcome == "resolved" and f.outcome.quotes[0].words == "words never said"
+
+
+def test_failed_step_leaves_the_others(fakes: Fakes) -> None:
+    fakes.replies["OutcomeReply"] = ["not json", "not json"]
+    insights, _ = _analyze()
+    f = insights.findings
+    assert f is not None and insights.outcome is None and f.outcome.evidence == "failed"
+    assert f.failed_steps == ["outcome"] and f.reason.evidence == "quoted"
+    assert "outcome_failed" in f.needs_review
+
+
+def test_each_failed_step_has_its_empty_result(fakes: Fakes) -> None:
+    for title in ("SummaryReply", "ReasonReply", "NextStepsReply", "KeyMomentsReply", "ScorecardReply"):
+        fakes.replies[title] = ["not json", "not json"]
+    insights, _ = _analyze()
+    f = insights.findings
+    assert f is not None and f.failed_steps == ["summary", "reason", "next_steps", "key_moments", "scorecard"]
+    assert (insights.summary, insights.reason) == (None, "unknown")
+    assert (insights.next_steps, insights.key_moments) == ([], [])
+    assert (f.reason.category, f.reason.evidence, f.next_steps, f.key_moments) == (None, "failed", [], [])
+    assert {(s.answer, s.evidence) for s in f.scorecard} == {(None, "failed")} and len(f.scorecard) == 4
+
+
+def test_failed_sentiment_fails_the_call(fakes: Fakes) -> None:
+    fakes.replies["SentimentReply"] = ["not json", "not json"]
+    with pytest.raises(StepFailed):
+        _analyze()
+    assert fakes.chat_calls == ["SentimentReply"] * 2
+
+
+@pytest.mark.parametrize("score", ["NaN", "Infinity", "1e999", "2"])
+def test_sentiment_rejects_scores_that_are_not_numbers_in_range(fakes: Fakes, score: str) -> None:
+    bad = '{"turn_sentiment": {"t0": ' + score + ', "t1": 0, "t2": 0, "t3": 0, "t4": 0}}'
+    fakes.replies["SentimentReply"] = [bad, bad]
+    with pytest.raises(StepFailed):
+        _analyze()
+
+
+def test_sentiment_reply_stays_readable_in_the_trace(fakes: Fakes) -> None:
+    fakes.scores = [0.0, -0.85, 0.1, -0.25, 0.7]
+    _, log = _analyze()
+    [record] = [r for r in log.records if r.step == "sentiment"]
+    assert record.reply is not None and "[NUMBER]" not in record.reply and '"t1": -0.85' in record.reply
+
+
+def test_unresolved_with_no_line_is_shown_and_not_retried(fakes: Fakes) -> None:
+    no_line = _reply("OutcomeReply", outcome="unresolved", quotes=[], no_line_shows_this=True)
+    fakes.replies["OutcomeReply"] = [no_line]
+    insights, log = _analyze()
+    f = insights.findings
+    assert [r.attempt for r in log.records if r.step == "outcome"] == [1]
+    assert f is not None and (f.outcome.value, f.outcome.evidence) == ("unresolved", "no_line")
+    assert f.outcome.quotes == []
+    assert "outcome_unresolved" in f.needs_review and "outcome_unsupported" not in f.needs_review
+
+
+def test_resolved_with_no_line_counts_as_missing_quote(fakes: Fakes) -> None:
+    fakes.replies["OutcomeReply"] = [_reply("OutcomeReply", quotes=[], no_line_shows_this=True)] * 2
+    insights, log = _analyze()
+    assert [r.attempt for r in log.records if r.step == "outcome"] == [1, 2]
+    assert insights.findings is not None and insights.findings.outcome.evidence == "unsupported"
+
+
+def test_scorecard_not_found_needs_no_quote(fakes: Fakes) -> None:
+    insights, log = _analyze()
+    [record] = [r for r in log.records if r.step == "scorecard"]
+    assert [c.ok for c in record.quote_checks] == [True, True]  # the two "yes" answers only
+    assert insights.findings is not None and insights.findings.scorecard[0].quotes == []
+
+
+def test_scorecard_yes_without_a_quote_is_unsupported(fakes: Fakes) -> None:
+    card = REPLIES["ScorecardReply"] | {"identity_checked": {"answer": "yes", "quotes": []}}
+    fakes.replies["ScorecardReply"] = [json.dumps(card)] * 2
+    insights, log = _analyze()
+    assert [r.attempt for r in log.records if r.step == "scorecard"] == [1, 2]
+    assert insights.findings is not None and insights.findings.scorecard[0].evidence == "unsupported"
+
+
+def test_no_speech_makes_no_model_call(fakes: Fakes, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pipeline, "utterances", lambda pcm: [])
+    insights, log = _analyze()
+    assert fakes.chat_calls == [] and [r.step for r in log.records] == ["transcription", "tone"]
+    f = insights.findings
+    assert f is not None and f.outcome.evidence == "no_line" and insights.outcome == "abandoned"
+    assert (f.reason.category, f.reason.evidence, insights.reason) == (None, "not_found", "unknown")
+    assert {(s.answer, s.evidence) for s in f.scorecard} == {("not_applicable", "not_applicable")}
+    assert insights.summary == "No speech was detected on this call."
+    assert f.needs_review == ["outcome_abandoned"]
+
+
+def test_long_model_text_is_redacted_and_cut_not_raised(fakes: Fakes) -> None:
+    long = "card 4111 1111 1111 1111 " + "x " * 5000
+    fakes.replies["SummaryReply"] = [json.dumps({"summary": long})]
+    fakes.replies["ReasonReply"] = [_reply("ReasonReply", text=long, quotes=_q("t1", long) * 50)] * 2
+    fakes.replies["NextStepsReply"] = [json.dumps({"next_steps": [{"text": long, "quotes": []}] * 50})] * 2
+    insights, _ = _analyze()
+    f = insights.findings
+    assert f is not None and f.reason.evidence == "unsupported"
+    assert len(f.reason.text) == MAX_NOTE and len(f.reason.quotes) == MAX_QUOTES
+    assert len(f.reason.quotes[0].words) == MAX_WORDS and len(f.next_steps) == MAX_FINDINGS
+    assert "4111" not in insights.model_dump_json() and "[CARD]" in (insights.summary or "")
+
+
+@pytest.mark.parametrize(
+    ("value", "evidence", "end", "trajectory", "mismatch", "expected"),
+    [
+        ("resolved", "quoted", 0.0, "flat", False, []),
+        ("unresolved", "no_line", 0.0, "flat", False, ["outcome_unresolved"]),
+        ("abandoned", "quoted", 0.0, "flat", False, ["outcome_abandoned"]),
+        ("resolved", "unsupported", 0.0, "flat", False, ["outcome_unsupported"]),
+        (None, "failed", 0.0, "flat", False, ["outcome_failed"]),
+        ("resolved", "quoted", -0.25, "flat", False, []),
+        ("resolved", "quoted", -0.3, "flat", False, ["caller_ends_negative"]),
+        ("resolved", "quoted", 0.0, "worsened", False, ["sentiment_worsened"]),
+        ("resolved", "quoted", 0.0, "flat", True, ["tone_words_disagree"]),
+        (
+            "unresolved", "unsupported", -0.9, "worsened", True,
+            ["outcome_unresolved", "outcome_unsupported", "caller_ends_negative", "sentiment_worsened",
+             "tone_words_disagree"],
+        ),
+    ],
+)  # fmt: skip
+def test_needs_review_reasons(
+    value: str | None, evidence: str, end: float, trajectory: str, mismatch: bool, expected: list[str]
+) -> None:
+    findings = Findings(
+        reason=ReasonFinding(evidence="quoted", quotes=[], category="billing", text="x"),
+        outcome=OutcomeFinding(evidence=evidence, quotes=[], value=value),  # type: ignore[arg-type]
+        next_steps=[], key_moments=[], scorecard=[], failed_steps=[], needs_review=[],
+    )  # fmt: skip
+    sentiment = CallerSentiment(start=0, end=end, overall=0, trajectory=trajectory)  # type: ignore[arg-type]
+    mismatches = [ToneTextMismatch(t=1, text="fine", text_label="neutral", tone="angry")] if mismatch else []
+    assert pipeline.needs_review(findings, sentiment, mismatches) == expected
+
+
+def _trace(w: Worker, name: str = "trace.json") -> Trace:
+    return Trace.model_validate_json(w.storage.get(f"{PREFIX}/{name}"))
+
+
+def test_success_writes_trace_then_insights(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    written: list[str] = []
+    real_put = w.storage.put
+
+    def put(key: str, data: bytes) -> None:
+        written.append(key.rpartition("/")[2])
+        real_put(key, data)
+
+    monkeypatch.setattr(w.storage, "put", put)
+    asyncio.run(w.process(UUID))
+    assert [n for n in written if n != "quality.json"] == ["trace.json", "insights.json"]
+    assert _trace(w).result == "ready"
+    mode = {n: w.storage.path(f"{PREFIX}/{n}").stat().st_mode for n in ("trace.json", "insights.json")}
+    assert mode["trace.json"] == mode["insights.json"]
+
+
+def test_failure_writes_trace_failed_and_keeps_earlier_results(tmp_path: Path, fakes: Fakes) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    first = {n: w.storage.get(f"{PREFIX}/{n}") for n in ("insights.json", "trace.json")}
+    fakes.replies["SentimentReply"] = ["not json", "not json"]
+    asyncio.run(w.process(UUID))
+    assert {n: w.storage.get(f"{PREFIX}/{n}") for n in first} == first
+    failed = _trace(w, "trace-failed.json")
+    assert failed.result == "failed"
+    assert [r.attempt for r in failed.records if r.step == "sentiment"] == [1, 2]
+    assert api.requests[-1][2]["data"] == {"reason": "StepFailed"}
+
+
+def test_trace_write_failure_does_not_hide_the_analysis_error(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    fakes.replies["SentimentReply"] = ["not json", "not json"]
+
+    def put(key: str, data: bytes) -> None:
+        raise PermissionError("secret words")
+
+    monkeypatch.setattr(w.storage, "put", put)
+    asyncio.run(w.process(UUID))
+    assert [r[2]["data"] for r in api.requests] == [{"reason": "StepFailed"}]
+    assert "trace not written: PermissionError" in caplog.text and "secret words" not in caplog.text
+
+
+def test_trace_has_one_record_per_attempt(tmp_path: Path, fakes: Fakes) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    fakes.replies["ReasonReply"] = ["not json"]
+    asyncio.run(w.process(UUID))
+    assert [(r.step, r.attempt) for r in _trace(w).records] == [
+        ("transcription", 1), ("tone", 1), ("sentiment", 1), ("summary", 1), ("reason", 1), ("reason", 2),
+        ("outcome", 1), ("next_steps", 1), ("key_moments", 1), ("scorecard", 1),
+    ]  # fmt: skip
+
+
+def test_failed_summary_and_outcome_still_publish(tmp_path: Path, fakes: Fakes) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    fakes.replies["SummaryReply"] = ["not json", "not json"]
+    fakes.replies["OutcomeReply"] = ["not json", "not json"]
+    asyncio.run(w.process(UUID))
+    body = api.requests[0][2]
+    assert (body["summary_short"], body["outcome"], body["outcome_evidence"]) == ("", None, "failed")
+    assert api.requests[1][2]["type"] == "insights_ready"
+
+
+@pytest.mark.parametrize("earlier_run", [True, False])
+def test_failed_insights_write_puts_the_earlier_trace_back(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, earlier_run: bool
+) -> None:
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    if earlier_run:
+        asyncio.run(w.process(UUID))
+    names = ("trace.json", "insights.json")
+    before = {n: w.storage.get(f"{PREFIX}/{n}") for n in names if earlier_run}
+    real_put = w.storage.put
+
+    def put(key: str, data: bytes) -> None:
+        if key.endswith("/insights.json"):
+            raise OSError("disk full")
+        real_put(key, data)
+
+    monkeypatch.setattr(w.storage, "put", put)
+    asyncio.run(w.process(UUID))
+    after = {n: w.storage.get(f"{PREFIX}/{n}") for n in names if w.storage.path(f"{PREFIX}/{n}").exists()}
+    assert after == before
+    assert api.requests[-1][2]["data"] == {"reason": "OSError"}
+    assert _trace(w, "trace-failed.json").result == "failed"
+
+
+def test_trace_build_error_is_logged_without_its_message(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def build(self: TraceLog, result: str) -> Trace:
+        raise ValueError("secret words")
+
+    monkeypatch.setattr(TraceLog, "build", build)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    assert [r[2]["data"] for r in api.requests] == [{"reason": "TraceError"}]
+    assert "trace not built: ValueError" in caplog.text and "secret words" not in caplog.text

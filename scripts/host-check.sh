@@ -2,7 +2,7 @@
 # Reports which Mac prerequisites are present. It never installs or changes anything.
 # Exit 0 when everything is present, 1 otherwise.
 set -u
-OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:7b}
+OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.1:8b}
 missing=0
 ok() { echo "ok   $1"; }
 miss() { echo "MISS $1"; missing=1; }

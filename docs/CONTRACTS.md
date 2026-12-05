@@ -22,7 +22,7 @@ Each mTLS server enforces the allowed client names, not only the CA. The api int
 Run commands: `python -m api`, `python -m insights_worker`, `python -m rec_controller`, `python -m tap_receiver`, `python -m scenario_runner serve`. Images need the model extras: `tap_receiver[models]`, `insights_worker[models]`, `scenario_runner[piper]`.
 
 ## Secrets (files in /run/secrets) and env
-Secrets: `audio_tap_token`, `esl_password` (each ESL client gets its own; FreeSWITCH holds both as `esl_password_<client>`), `ui_password`, `session_key`, `sip_password_<user>`.
+Secrets: `audio_tap_token`, `esl_password` (each ESL client gets its own; FreeSWITCH holds both as `esl_password_<client>`), `ui_password`, `session_key`, `sip_password_<user>`. mod_audio_tap reads `audio_tap_token` from its file; no FreeSWITCH variable holds it.
 Env: `DATA_DIR=/data/calls`, `RECORDINGS_DIR=/recordings`, `SCENARIOS_DIR=/scenarios`, `HOST_GATEWAY`, `HOST_LAN_IP`, `OLLAMA_MODEL`, `OLLAMA_URL=https://host.containers.internal:9443/ollama`, `WHISPER_URL=.../whisper`, `API_INTERNAL_URL=https://api:8200`, `JOBS_URL=https://insights-worker:8100/jobs`, `TAP_URL=wss://tap-receiver:9300/tap`, `ESL_HOST=freeswitch`, `ESL_PORT=8022` (rec-controller) / `8023` (scenario-runner), `RUNNER_URL=https://scenario-runner:8300`, `LIVE_MAX_CALLS=2`, `PII_REDACTION=on`.
 
 Other env the code reads:
@@ -42,7 +42,7 @@ Required, with no default: `OLLAMA_MODEL` (tap-receiver, insights-worker), `API_
 Python services run as UID/GID 10001; they share volume calls-data. freeswitch also uses GID 10001 and writes `/recordings` group-readable and group-writable.
 
 ## Call folder `<DATA_DIR>/<yyyy>/<mm>/<dd>/<uuid>/` (UTC date of call start)
-`baseline-stereo.wav`, `tap-stereo.wav`, `tap-stats.json`, `metadata.json`, `insights.json`. Writes are atomic (temp file + rename). `uuid` must match a UUID regex before it touches a path. rec-controller and tap-receiver both date the folder from `call_started_at` (see FreeSWITCH channel contract).
+`baseline-stereo.wav`, `tap-stereo.wav`, `tap-stats.json`, `metadata.json`, `insights.json`, and when available `rtp-caller.json`, `rtp-agent.json` (rec-controller) and `quality.json`, `trace.json`, `trace-failed.json` (insights-worker); see docs/QUALITY.md. Writes are atomic (temp file + rename). `uuid` must match a UUID regex before it touches a path. rec-controller and tap-receiver both date the folder from `call_started_at` (see FreeSWITCH channel contract).
 
 Other files on the shared volume. `Storage.list` hides names that start with a dot.
 
@@ -59,14 +59,19 @@ Without a baseline recording there is no `metadata.json` and no job.
 
 Package `insights` (owned by analysis) exports:
 - `insights.storage.Storage` protocol: `put(key:str,data:bytes)`, `get(key)->bytes`, `open_writer(key)->BinaryIO` (atomic on close), `list(prefix)->list[str]`, `path(key)->Path`; `LocalStorage(root: Path)` rejects traversal. `call_prefix(uuid, started_at: datetime)->str`.
-- `insights.schemas`: pydantic `Metadata`, `TapStats`, `Insights`, `Turn`, `Event`, `Scenario`.
+- `insights.schemas`: pydantic `Metadata`, `TapStats`, `Insights`, `Findings`, `Trace`, `Turn`, `Event`, `Scenario`, `AudioQuality`, `LegRtp`.
+- `insights.analysis`: `SENTIMENT_DEFINITION`, `REASON_CATEGORIES`, `SCORECARD`.
 - `insights.redact.redact(text)->str`; `insights.logging.setup(service)` (JSON lines); `insights.tls.server_context(...)`, `client_context(...)`, `peer_allowed(peercert, names)`, `allowlist_protocol(names)`.
 - `insights.clients`: async `transcribe(wav_bytes)`, `chat_json(messages, schema)`; `insights.tone`: `await warm()` once at start, then `await classify_async(pcm16k)->(label, conf)` (`classify` is the blocking form); `insights.vad.Segmenter(feed(pcm16k)->list[(start_s, pcm)])`.
 
 ## JSON
 metadata.json: `{call_uuid, sip_call_id, source:"softphone"|"scenario:<id>", caller, callee, started_at, ended_at, duration_s, tap:{status:"ok"|"partial"|"missing", frames_dropped, reconnects}, files:{baseline:{name,sha256}, tap:{name,sha256}|null}}`
 tap-stats.json: `{frames_received, frames_missing, reconnects, gaps:[{at_ms,len_ms}], complete}`
-insights.json: exactly the object in spec B.6.5.
+insights.json: the object in spec B.6.5, with these changes. `summary` and `outcome` may be null. It may carry `findings` (`insights.schemas.Findings`): `{reason, outcome, next_steps, key_moments, scorecard, failed_steps, needs_review}`; each finding has `evidence` and `quotes:[{turn,words}]`, where `turn` indexes `turns`. A file without `findings` was analysed before findings existed.
+Calls too long for the model context fail analysis: the 8192-token context holds roughly 20,000 characters of transcript, and less for sentiment, which keeps 10 tokens of reply room per turn.
+trace.json (`insights.schemas.Trace`): `{call_uuid, started_at, result:"ready"|"failed", records:[<one per step attempt>]}`. Written before insights.json; if that write fails, the earlier trace.json is put back (or the new one removed). trace-failed.json is the same object, written by any failed analysis; an earlier insights.json and trace.json stay. A later successful run leaves it in place, so compare `started_at`. A job that cannot load the call writes no trace. Traces hold transcript text: same redaction and access control as the transcript, never logged.
+rtp-<caller|agent>.json (`insights.schemas.LegRtp`): `{stats: {<name>: number >= 0}, answered_s, flaws_verified: bool}`; names are the 18 FreeSWITCH `rtp_audio_<name>` variables `in_*` (`RtpStatName`). Written only for a leg that was answered and received media.
+quality.json: `{caller:<channel>, agent:<channel>, long_silences:[{t,len_s}] (max 50), long_silence_s, talk_over_count, talk_over_s}`; channel `{speech_s, speech_level_dbfs|null, peak_dbfs|null, noise_floor_dbfs|null, clipped_samples, clipped_share|null, flags:["no_signal"|"low_level"|"high_level"|"clipping"|"noisy"]}`.
 `insights.schemas` rejects unknown fields. rec-controller truncates `caller`, `callee` and `sip_call_id` to 256 characters; the api accepts that length.
 POST jobs: `{"call_uuid":...}` -> 202.
 
@@ -82,10 +87,57 @@ POST `/internal/events` body `{type, call_uuid, at, data}`; types and data:
 
 Anything else gets 403. `turn_id` is an integer made from the turn's start time and channel. It is unique in a call and rises with time, but is not consecutive. `WS /api/live` passes the number through; the api stores it, and returns it in `live_turns`, as a string. Live `t` and `end` count from tap start; `insights.json` counts from the start of the recording.
 
-PUT `/internal/calls/{uuid}` `{outcome, overall_sentiment, dominant_tone, summary_short, storage_prefix}`. api reads insights.json from storage.
+PUT `/internal/calls/{uuid}` body. api reads insights.json from storage.
+
+| Field | Value |
+| --- | --- |
+| `outcome` | `resolved`, `unresolved`, `escalated`, `abandoned`, or null when the outcome step failed (unknown) |
+| `overall_sentiment`, `dominant_tone`, `storage_prefix` | required |
+| `summary_short` | first sentence of the summary, `""` when there is none |
+| `analysis_version` | `1` (default) or `2` |
+| `reason_category` | a reason category (`insights.analysis`) or null |
+| `reason_evidence`, `outcome_evidence` | a finding's `evidence` or null |
+| `needs_review` | list of review reasons (max 7) or null |
+| `scorecard` | `{<id>: {answer, evidence}}` (max 20, id `[a-z_]{1,40}`) or null; `answer` is `yes`, `not_found`, `not_applicable` or null |
+| `trajectory` | `improved`, `worsened`, `flat` or null |
+
+The fields from `analysis_version` down are optional. The api stores every one on each PUT, so an omitted field clears the earlier value.
 
 ## api public
-As spec B.6.7. `WS /api/live` sends the Event object above. `status`: `in_progress|processing|ready|failed`. List item: `{uuid,source,caller,callee,started_at,duration,status,outcome,overall_sentiment,dominant_tone,summary_short}`. Detail: `{call: <item>, insights: Insights|null, live_turns: [...], summary: str|null}`. CSRF: `GET /api/auth/session` returns `{csrf_token}`; send header `X-CSRF-Token`. Requests the UI makes by itself send `X-Auto-Request: 1`, which does not extend the session.
+As spec B.6.7. `WS /api/live` sends the Event object above. `status`: `in_progress|processing|ready|failed`. List item: `{uuid,source,caller,callee,started_at,duration,status,outcome,overall_sentiment,dominant_tone,summary_short,reason_category,needs_review,analysis_version}`; the last three are null until a result is stored. Detail: `{call: <item>, insights: Insights|null, live_turns: [...], summary: str|null, quality: {network: {caller: LegRtp|null, agent: LegRtp|null}, audio: AudioQuality|null}}`; each part is null when its file is missing or invalid. CSRF: `GET /api/auth/session` returns `{csrf_token}`; send header `X-CSRF-Token`. Requests the UI makes by itself send `X-Auto-Request: 1`, which does not extend the session.
+
+GET `/api/calls` query parameters, all optional and combined with AND. A bad value gets 422.
+
+| Parameter | Value |
+| --- | --- |
+| `limit` | 1 to 200, default 50, applied after the filters |
+| `source` | exact call source |
+| `needs_review` | `true` or `false`; calls with no review result match neither |
+| `reason` | a reason category |
+| `outcome` | `resolved`, `unresolved`, `escalated`, `abandoned` |
+| `day` | `yyyy-mm-dd`, UTC day of `started_at` |
+| `scorecard_missed` | a scorecard item id; calls where its answer is `not_found` |
+
+GET `/api/dashboard`: `calls` counts every call, whatever its status. Every other field counts ready calls only:
+
+```
+{calls, needs_review, resolved_share, outcomes_known, average_sentiment, sentiment_calls,
+ not_categorised, unknown_outcomes,
+ reasons: [{key, count, unsupported}], outcomes: [{key, count, unsupported}],
+ sentiment_by_day: [{day, average, calls}],
+ scorecard: [{item, label, passed, missed, unsupported, rate}]}
+```
+
+| Field | Rule |
+| --- | --- |
+| `resolved_share` | resolved / `outcomes_known` (calls with an outcome); null when 0 |
+| `average_sentiment`, `sentiment_by_day`, `reasons`, `scorecard` | `analysis_version` 2 only; the average is null when there are none |
+| `not_categorised` | `analysis_version` other than 2 |
+| `unknown_outcomes` | null outcome |
+| `reasons` | failed reason findings left out; biggest first, as in `outcomes` |
+| `scorecard` | every item, in scorecard order; `rate` is `passed / (passed + missed)` or null; `unsupported` yes answers are part of `passed` |
+
+GET `/api/calls/{uuid}/trace` returns `{trace: Trace|null, failed_trace: Trace|null}`, 404 for an unknown call. A file that is missing or invalid is null. `failed_trace` is set only when there is no `trace` or it started later.
 
 ## scenario-runner
 HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m scenario_runner render|run <id>`. YAML in `scenarios/` per spec B.6.8 plus `description`.
@@ -93,4 +145,4 @@ HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m sc
 ## FreeSWITCH channel contract
 Inbound legs set channel variables `call_source` (`softphone` or `scenario:<id>`) and `record_path`. Only those legs are tapped. Recording: `/recordings/<uuid>.wav`.
 rec-controller sends `bgapi audio_tap <uuid> start <TAP_URL> {"metadata":{call_source,caller,callee,sip_call_id,call_started_at}}` and `bgapi uuid_exists <uuid>`. esl-filter (`freeswitch/esl-filter/esl_filter.py`) forwards only the exact lines the clients build: rec-controller `userauth`, its `event json ...` subscription, `bgapi audio_tap <uuid> start <TAP_URL> <canonical {"metadata":{...}} JSON>` and `bgapi uuid_exists <uuid>`; scenario-runner `userauth`, `event plain CHANNEL_ANSWER BACKGROUND_JOB`, the fixed originate template (`rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80`, `sip_h_X-Scenario=<id>`, `&playback(<PLAYBACK_DIR>/<id>/caller.wav)`, via `kamailio:5062`) and `bgapi uuid_kill <uuid>`. Anything else closes the connection. Behind it, FreeSWITCH's own ESL user allow-lists apply. Plain `auth` is refused. FreeSWITCH has no system/spawn commands. tap-receiver uses `call_started_at` if it is within a day of the tap's `started_at`.
-Module: https://github.com/iamashraf/mod_audio_tap at the commit in `freeswitch/mod_audio_tap.commit`. `make module-src` exports it with `git archive` from a local clone (`AUDIO_TAP_SRC`) to `build/mod_audio_tap`, the build context `audiotap` (repo is private; no git credentials in images). The image records the id in `/usr/local/share/mod_audio_tap.commit`. Base image `localhost/freeswitch-base:1.11.4`, built by `make base` from the same export (FreeSWITCH prefix and libwebsockets installed, with headers and pkg-config).
+Module: https://github.com/iamashraf/mod_audio_tap at the commit in `freeswitch/mod_audio_tap.commit`. Its config takes the bearer token from `auth-bearer-file`. `make module-src` exports it with `git archive` from a local clone (`AUDIO_TAP_SRC`) to `build/mod_audio_tap`, the build context `audiotap` (repo is private; no git credentials in images). The image records the id in `/usr/local/share/mod_audio_tap.commit`. Base image `localhost/freeswitch-base:1.11.4`, built by `make base` from the same export (FreeSWITCH prefix and libwebsockets installed, with headers and pkg-config).

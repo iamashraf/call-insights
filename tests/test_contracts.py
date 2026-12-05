@@ -9,26 +9,39 @@ import json
 import struct
 import uuid
 import wave
+import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
+import yaml
 from api import models as api_models
 from api.app import Deps, create_apps
 from api.scenario_client import runner
 from fastapi.testclient import TestClient
-from insights import clients, tone, vad
+from insights import clients, schemas, tone, vad
+from insights.analysis import SCORECARD
 from insights.redact import redact
-from insights.schemas import Event, Insights, Metadata, TapStats
+from insights.schemas import (
+    AudioQuality,
+    Event,
+    Insights,
+    LegRtp,
+    Metadata,
+    RtpStatName,
+    TapStats,
+    Trace,
+)
 from insights.storage import LocalStorage, call_prefix
 from insights.vad import Segmenter
 from insights_worker.app import Worker, create_app
 from rec_controller.__main__ import posters
-from rec_controller.controller import Controller
+from rec_controller.controller import RTP_STATS, Controller
 from scenario_runner import app as scenario_app
 from scenario_runner import library
 from scenario_runner import runner as scenario_calls
@@ -38,7 +51,10 @@ from tap_receiver.live import LiveAnalyzer
 from tap_receiver.protocol import Start, parse_frame, parse_text
 from tap_receiver.session import CallSession
 
-SCENARIOS = Path(__file__).parents[1] / "scenarios"
+ROOT = Path(__file__).parents[1]
+SCENARIOS = ROOT / "scenarios"
+FREESWITCH_XML = ROOT / "freeswitch/conf/freeswitch.xml"
+AUDIO_TAP_CONF = ROOT / "freeswitch/conf/autoload_configs/audio_tap.conf.xml"
 ORIGIN = "https://localhost:8443"
 UUID = "6f1c2b3a-1111-4222-8333-944455556666"
 # Answered just before midnight UTC, tapped just after: every service must pick the same call folder.
@@ -66,6 +82,10 @@ class Stack:
                 storage=self.storage,
                 call_prefix=call_prefix,
                 parse_insights=lambda raw: Insights.model_validate_json(raw).model_dump(mode="json"),
+                parse_rtp=lambda raw: LegRtp.model_validate_json(raw).model_dump(mode="json"),
+                parse_quality=lambda raw: AudioQuality.model_validate_json(raw).model_dump(mode="json"),
+                scorecard_labels={i.id: i.label for i in SCORECARD},
+                parse_trace=lambda raw: Trace.model_validate_json(raw).model_dump(mode="json"),
                 redact=redact,
                 run_scenario=run_scenario,
                 scenarios_dir=SCENARIOS,
@@ -112,6 +132,13 @@ class Stack:
         """Every posted event, checked against the shared schema as well as accepted by the api."""
         return [Event.model_validate_json(r[3]) for r in self.requests if r[2] == "/internal/events"]
 
+    def get(self, path: str) -> Any:
+        with TestClient(self.public, base_url=ORIGIN) as browser:
+            browser.post("/api/auth/login", json={"password": "pw"}, headers={"Origin": ORIGIN})
+            response = browser.get(path)
+            assert response.status_code == 200, response.text
+            return response.json()
+
     def detail(self, call_uuid: str = UUID) -> tuple[dict[str, Any], int]:
         with TestClient(self.public, base_url=ORIGIN) as browser:
             browser.post("/api/auth/login", json={"password": "pw"}, headers={"Origin": ORIGIN})
@@ -132,26 +159,40 @@ class _Recording(httpx.ASGITransport):
         return response
 
 
-def fake_models(monkeypatch: pytest.MonkeyPatch, *, whisper_status: int = 200) -> None:
-    """whisper and Ollama answer over HTTP, so the real client code parses real-shaped replies."""
+# One reply per worker step. Turn t0 holds what the fake whisper heard.
+_HEARD = [{"turn": "t0", "words": "I was charged twice"}]
+_NOT_FOUND: dict[str, Any] = {"answer": "not_found", "quotes": []}
+STEP_REPLIES: dict[str, dict[str, Any]] = {
+    "SummaryReply": {"summary": "Caller was charged twice. The agent refunded it."},
+    "ReasonReply": {"category": "billing", "text": "duplicate charge", "quotes": _HEARD},
+    "OutcomeReply": {"outcome": "resolved", "quotes": _HEARD, "no_line_shows_this": False},
+    "NextStepsReply": {"next_steps": [{"text": "refund", "quotes": _HEARD}]},
+    "KeyMomentsReply": {"key_moments": [{"type": "frustration", "note": "twice", "quote": _HEARD[0]}]},
+    "ScorecardReply": {item.id: _NOT_FOUND for item in SCORECARD},
+}
+
+
+def fake_models(monkeypatch: pytest.MonkeyPatch, *, whisper_status: int = 200, broken: str = "") -> None:
+    """`broken` names a worker step schema that gets an unusable reply."""
+    # whisper and Ollama answer over HTTP, so the real client code parses real-shaped replies.
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/whisper/inference":
             text = f"I was charged twice, my card is {CARD}"
             return httpx.Response(whisper_status, json={"segments": [{"start": 0, "end": 1.5, "text": text}]})
         assert request.url.path == "/ollama/api/chat"
-        schema = json.loads(request.content)["format"]
+        body = json.loads(request.content)
+        schema = body["format"]
+        # The live path shares two schema titles; only the worker sends the transcript under this heading.
+        worker = body["messages"][1]["content"].startswith("Transcript (JSON data):")
         reply: dict[str, Any]
-        if "turn_sentiment" in schema["properties"]:
+        if worker and schema["title"] == broken:
+            reply = {}
+        elif worker and schema["title"] == "SentimentReply":
             turns = schema["$defs"]["TurnSentiment"]["properties"]
-            reply = {
-                "summary": "Caller was charged twice. The agent refunded it.",
-                "reason": "duplicate charge",
-                "outcome": "resolved",
-                "next_steps": ["refund"],
-                "turn_sentiment": {turn: -0.5 for turn in turns},
-                "key_moments": [{"turn": 0, "type": "frustration", "note": "charged twice"}],
-            }
+            reply = {"turn_sentiment": {turn: -0.5 for turn in turns}}
+        elif worker:
+            reply = STEP_REPLIES[schema["title"]]
         elif "sentiment" in schema["properties"]:
             reply = {"sentiment": -0.5, "label": "negative"}
         else:
@@ -247,7 +288,9 @@ async def tap(stack: Stack, command: str) -> None:
         session.finalize(complete=True)
 
 
-async def run_call(stack: Stack, *, caller: str = "1001", with_tap: bool = True) -> None:
+async def run_call(
+    stack: Stack, *, caller: str = "1001", with_tap: bool = True, legs: tuple[dict[str, str], ...] = ()
+) -> None:
     """One call: rec-controller, then the tap, then the worker job, all reporting to the api."""
     commands: list[str] = []
 
@@ -265,7 +308,9 @@ async def run_call(stack: Stack, *, caller: str = "1001", with_tap: bool = True)
             recording(stack.recordings / f"{UUID}.wav")
             path = f"/recordings/{UUID}.wav"
             await controller.handle(esl_event("RECORD_STOP", caller, **{"Record-File-Path": path}))
-            await controller.handle(esl_event("CHANNEL_HANGUP_COMPLETE", caller))
+            await controller.handle(esl_event("CHANNEL_HANGUP_COMPLETE", caller, **(legs[0] if legs else {})))
+            for leg in legs[1:]:
+                await controller.handle(leg)
             await controller.drain()
             await stack.worker.queue.join()
     finally:
@@ -296,6 +341,11 @@ def test_call_flows_from_rec_controller_through_worker_to_api(
     assert TapStats.model_validate_json(stack.storage.get(f"{PREFIX}/tap-stats.json")).complete
     insights = Insights.model_validate_json(stack.storage.get(f"{PREFIX}/insights.json"))
     assert insights.turns and insights.caller_tone.dominant == "angry"
+    assert insights.findings is not None and insights.findings.reason.evidence == "quoted"
+    assert insights.findings.failed_steps == []
+    trace = stack.storage.get(f"{PREFIX}/trace.json").decode()
+    assert Trace.model_validate_json(trace).result == "ready"
+    assert "[CARD]" in trace and "4111" not in trace
     assert stack.storage.list("pending/") == []
 
     detail, audio_status = stack.detail()
@@ -312,7 +362,18 @@ def test_call_flows_from_rec_controller_through_worker_to_api(
         "overall_sentiment": None,
         "dominant_tone": "angry",
         "summary_short": "Caller was charged twice.",
+        "analysis_version": 2,
+        "reason_category": insights.findings.reason.category,
+        "needs_review": bool(insights.findings.needs_review),
     }
+    # What the worker wrote is what the dashboard and the trace route can read.
+    assert stack.get(f"/api/calls/{UUID}/trace")["trace"] == Trace.model_validate_json(trace).model_dump(
+        mode="json"
+    )
+    dashboard = stack.get("/api/dashboard")
+    assert dashboard["calls"] == 1 and dashboard["not_categorised"] == 0
+    assert [bar["item"] for bar in dashboard["scorecard"]] == [i.id for i in SCORECARD]
+    assert sum(bar["missed"] for bar in dashboard["scorecard"]) == len(SCORECARD)
     assert detail["insights"] == insights.model_dump(mode="json")
     live = detail["live_turns"]
     assert [t["speaker"] for t in live] == ["caller", "agent", "caller", "agent"]
@@ -324,6 +385,56 @@ def test_call_flows_from_rec_controller_through_worker_to_api(
     # api.sqlite3 and pending/ share the volume: a worker restart must not take them for calls.
     asyncio.run(stack.worker.requeue_unfinished())
     assert stack.worker.queue.qsize() == 0
+
+
+def test_quality_flows_from_freeswitch_and_the_recording_to_the_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert get_args(RtpStatName) == RTP_STATS  # rec-controller writes what the api accepts
+    fake_models(monkeypatch)
+    stack = Stack(tmp_path)
+    rtp = {f"variable_rtp_audio_{name}": "12.50" for name in RTP_STATS}
+    agent = {
+        "Event-Name": "CHANNEL_HANGUP_COMPLETE",
+        "Unique-ID": str(uuid.uuid4()),
+        "Call-Direction": "outbound",
+        "variable_originator": UUID,
+        "Caller-Channel-Answered-Time": esl_event("x")["Caller-Channel-Answered-Time"],
+        "Caller-Channel-Hangup-Time": esl_event("CHANNEL_HANGUP_COMPLETE")["Caller-Channel-Hangup-Time"],
+        **rtp,
+        "variable_rtp_audio_in_mos": "4.10",
+    }
+    asyncio.run(run_call(stack, legs=(rtp, agent)))
+
+    quality, _ = stack.detail()
+    network, audio = quality["quality"]["network"], quality["quality"]["audio"]
+    assert network["caller"] == {
+        "stats": dict.fromkeys(RTP_STATS, 12.5), "answered_s": 20.0, "flaws_verified": True,
+    }  # fmt: skip
+    assert network["agent"]["stats"] == dict.fromkeys(RTP_STATS, 12.5) | {"in_mos": 4.1}
+    assert audio == AudioQuality.model_validate_json(stack.storage.get(f"{PREFIX}/quality.json")).model_dump(
+        mode="json"
+    )
+    # recording() is a constant 1000 / -1000: no pauses, so it reads as a noise floor, not speech
+    assert audio["caller"]["noise_floor_dbfs"] == pytest.approx(-30.3, abs=0.1)
+    assert (audio["caller"]["speech_s"], audio["caller"]["flags"]) == (0, ["noisy"])
+
+
+def test_failed_outcome_step_still_publishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_models(monkeypatch, broken="OutcomeReply")
+    stack = Stack(tmp_path)
+    asyncio.run(run_call(stack, with_tap=False))
+    assert [(r[2], r[4]) for r in stack.requests if r[4] >= 300] == []
+    assert stack.events()[-1].type == "insights_ready"
+    call = stack.detail()[0]["call"]
+    assert (call["status"], call["outcome"]) == ("ready", None)  # unknown
+
+
+@pytest.mark.parametrize(
+    "name", ["Outcome", "Trajectory", "ReasonCategory", "Evidence", "Answer", "ReviewReason"]
+)
+def test_api_and_worker_agree_on_vocab(name: str) -> None:
+    assert set(get_args(getattr(api_models, name))) == set(get_args(getattr(schemas, name)))
 
 
 def _posts(stack: Stack) -> list[tuple[str, str, str, bytes, int]]:
@@ -376,3 +487,68 @@ def test_api_understands_the_scenario_runner(monkeypatch: pytest.MonkeyPatch) ->
             return await run("billing-dispute")
 
     assert asyncio.run(main()) == call_uuid
+
+
+def audio_tap_params() -> dict[str, str]:
+    root = ET.parse(AUDIO_TAP_CONF).getroot()  # noqa: S314
+    return {p.attrib["name"]: p.attrib["value"] for p in root.iter("param")}
+
+
+def test_audio_tap_config_uses_the_pinned_module_params() -> None:
+    params = audio_tap_params()
+    assert set(params) == {
+        "default-url",
+        "allow-insecure",
+        "tls-verify",
+        "ssl-cacert-file",
+        "ssl-cert-path",
+        "ssl-key-path",
+        "auth-bearer-file",
+        "connect-timeout-ms",
+        "ping-interval-s",
+        "ping-timeout-s",
+        "buffer-seconds",
+        "reconnect-min-ms",
+        "reconnect-max-ms",
+        "max-taps",
+        "max-message-bytes",
+    }
+    assert params["auth-bearer-file"] == "/run/secrets/audio_tap_token"
+    assert "audio_tap_token" not in FREESWITCH_XML.read_text()  # no global variable holds it
+
+
+def test_bearer_goes_to_the_url_rec_controller_starts() -> None:
+    """The module sends the config bearer only to default-url's scheme, host and port."""
+    default = urlsplit(audio_tap_params()["default-url"])
+    tap_url = urlsplit(yaml.safe_load((ROOT / "compose.yaml").read_text())["x-tap-url"])
+    expected = ("wss", "tap-receiver", 9300)
+    assert (default.scheme, default.hostname, default.port) == expected
+    assert (tap_url.scheme, tap_url.hostname, tap_url.port) == expected
+
+
+def test_start_options_fit_the_module_limit(tmp_path: Path) -> None:
+    """Strict JSON, one object, at most 16384 bytes, with the longest values rec-controller sends."""
+    commands: list[str] = []
+
+    async def send(command: str) -> None:
+        commands.append(command)
+
+    async def main() -> None:
+        controller, client = Stack(tmp_path).controller(send)
+        async with client:
+            event = esl_event(
+                "CHANNEL_ANSWER",
+                "9" * 256,
+                **{
+                    "Caller-Destination-Number": "9" * 256,
+                    "variable_sip_call_id": "a" * 256,
+                    "variable_call_source": "scenario:" + "a" * 64,
+                },
+            )
+            await controller.handle(event)
+            await controller.drain()
+
+    asyncio.run(main())
+    options = commands[0].split(" ", 5)[5]
+    assert len(options.encode()) <= 16384
+    assert set(json.loads(options)) == {"metadata"}

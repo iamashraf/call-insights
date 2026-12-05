@@ -4,6 +4,8 @@ export
 
 PODMAN ?= podman
 COMPOSE ?= podman compose
+# The model the spec measures. A value in .env wins.
+OLLAMA_MODEL ?= llama3.1:8b
 # docker-compose (podman's default provider here) rejects external podman secrets.
 export PODMAN_COMPOSE_PROVIDER ?= podman-compose
 KTEST = $(COMPOSE) -f compose.yaml -f tests/e2e/compose.kamailio.yaml --profile test
@@ -25,13 +27,13 @@ CONTAINERFILES = $(shell git ls-files '*Containerfile')
 # Base images are digest-pinned; distro packages follow the distro's security updates.
 HADOLINT_IGNORE = --ignore DL3008 --ignore DL3018
 
-.PHONY: help up down build pki pki-rotate secrets prompts host-check host-proxy hooks scenario \
+.PHONY: help up down build pki pki-rotate secrets prompts host-check host-proxy hooks scenario eval \
         module-src base test test-infra test-py test-ui e2e e2e-kamailio security lint-containers ruff pip-audit \
         npm-audit gitleaks trivy tls-check check
 
 help:
 	@echo "up down build base module-src pki pki-rotate secrets prompts host-check host-proxy hooks"
-	@echo "test (unit) e2e (needs secrets) security check scenario NAME=<id>"
+	@echo "test (unit) e2e (needs secrets) security check scenario NAME=<id> eval SET=tuning|holdout"
 
 # --- stack ---
 up: pki secrets prompts module-src
@@ -98,13 +100,25 @@ test-infra:
 	  sh kamailio/provision.sh && kamailio -c -f /etc/kamailio/kamailio.cfg >/dev/null 2>&1' && echo "ok   kamailio.cfg parses"
 	HOST_LAN_IP=$${HOST_LAN_IP:-192.0.2.1} $(COMPOSE) config -q
 
+T ?=
 test-py:
 	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv -e UV_PROJECT_ENVIRONMENT=/tmp/venv --tmpfs /tmp:exec $(UV_IMG) \
-	  sh -c 'uv sync --frozen --all-packages && uv run --frozen pytest -q -p no:cacheprovider'
+	  sh -c 'uv sync --frozen --all-packages && uv run --frozen pytest -q -p no:cacheprovider $(T)'
 
 test-ui:
 	$(RUN) -v "$(CURDIR)/ui:/ui:ro,Z" --tmpfs /tmp:exec $(NODE_IMG) \
-	  sh -c 'cp -r /ui /tmp/ui && cd /tmp/ui && npm ci --ignore-scripts && npm test'
+	  sh -c 'cp -r /ui /tmp/ui && cd /tmp/ui && npm ci --ignore-scripts && npm run typecheck && npm test -- $(T)'
+
+# Sentiment accuracy on eval/$(SET).jsonl with the real model. Needs `make host-proxy` running. Mounts the
+# insights-worker client key, read-only, into this tool container.
+eval:
+	@case "$(SET)" in tuning|holdout) ;; *) echo "usage: make eval SET=tuning|holdout"; exit 1;; esac
+	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv -e UV_PROJECT_ENVIRONMENT=/tmp/venv --tmpfs /tmp:exec \
+	  --secret call_insights_ca_crt,target=ca.crt \
+	  --secret call_insights_tls_crt_insights-worker,target=tls.crt \
+	  --secret call_insights_tls_key_insights-worker,target=tls.key \
+	  -e OLLAMA_URL=https://host.containers.internal:9443/ollama -e OLLAMA_MODEL $(UV_IMG) \
+	  sh -c 'uv sync --frozen --all-packages && uv run --frozen python -m insights_worker.evaluate eval/$(SET).jsonl'
 
 e2e: e2e-kamailio
 

@@ -75,3 +75,51 @@ def test_chat_json_gives_up_without_leaking(monkeypatch: pytest.MonkeyPatch) -> 
         asyncio.run(clients.chat_json([], Out))
     assert len(calls) == 2 and "private" not in str(err.value)
     assert err.value.__cause__ is None and err.value.__context__ is None
+
+
+def test_chat_returns_the_raw_reply_and_token_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        return httpx.Response(
+            200, json={"message": {"content": "not json"}, "prompt_eval_count": 120, "eval_count": 30}
+        )
+
+    _mock(monkeypatch, handler)
+    messages = [{"role": "user", "content": "q"}]
+    reply = asyncio.run(clients.chat(messages, Out))
+    assert reply == clients.ChatReply(content="not json", prompt_tokens=120, reply_tokens=30)
+    assert len(bodies) == 1
+    assert bodies[0]["messages"] == messages and bodies[0]["format"] == Out.model_json_schema()
+    assert bodies[0]["options"] == {"temperature": 0, "num_ctx": clients.NUM_CTX}
+    assert clients.NUM_CTX == 8192
+
+
+def test_chat_counts_are_none_when_ollama_omits_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock(monkeypatch, lambda r: httpx.Response(200, json={"message": {"content": "{}"}}))
+    reply = asyncio.run(clients.chat([], Out))
+    assert reply.prompt_tokens is None and reply.reply_tokens is None
+
+
+def test_chat_bad_envelope_does_not_leak(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, json={"message": "my private words"})
+
+    _mock(monkeypatch, handler)
+    with pytest.raises(clients.LLMOutputError) as err:
+        asyncio.run(clients.chat([], Out))
+    assert len(calls) == 1 and "private" not in str(err.value)
+    assert err.value.__cause__ is None and err.value.__context__ is None
+    with pytest.raises(clients.LLMOutputError):
+        asyncio.run(clients.chat_json([], Out))
+    assert len(calls) == 3  # chat_json still retries a bad envelope once
+
+
+def test_chat_reply_repr_hides_content() -> None:
+    reply = clients.ChatReply(content="my private words", prompt_tokens=1, reply_tokens=2)
+    assert "private" not in repr(reply) and "private" not in str(reply)
+    assert reply.content == "my private words"

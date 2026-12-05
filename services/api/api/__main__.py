@@ -8,9 +8,10 @@ from typing import Any
 
 import httpx
 import uvicorn
+from insights.analysis import SCORECARD
 from insights.logging import setup
 from insights.redact import redact
-from insights.schemas import Insights
+from insights.schemas import AudioQuality, Insights, LegRtp, Trace
 from insights.storage import LocalStorage, call_prefix
 from insights.tls import client_context
 
@@ -55,6 +56,10 @@ def main() -> None:
             storage=LocalStorage(data),
             call_prefix=call_prefix,
             parse_insights=parse_insights,
+            parse_rtp=lambda raw: LegRtp.model_validate_json(raw).model_dump(mode="json"),
+            parse_quality=lambda raw: AudioQuality.model_validate_json(raw).model_dump(mode="json"),
+            parse_trace=lambda raw: Trace.model_validate_json(raw).model_dump(mode="json"),
+            scorecard_labels={item.id: item.label for item in SCORECARD},
             redact=redact,  # honours PII_REDACTION itself
             run_scenario=runner(
                 env.get("RUNNER_URL", "https://scenario-runner:8300"),

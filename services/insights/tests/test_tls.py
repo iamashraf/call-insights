@@ -117,6 +117,12 @@ def test_server_context_requires_client_cert(pki: Pki) -> None:
     assert ctx.minimum_version >= ssl.TLSVersion.TLSv1_2
 
 
+def test_server_offers_an_ecdhe_aead_suite_for_tls12(pki: Pki) -> None:
+    ctx = tls.server_context(pki["ca"][0], *pki["server"])
+    names = {c["name"] for c in ctx.get_ciphers() if c["protocol"] == "TLSv1.2"}
+    assert any(n.startswith("ECDHE-") and ("GCM" in n or "CHACHA20" in n) for n in names)
+
+
 def test_peer_allowed() -> None:
     cert = {"subject": ((("commonName", "api"),),), "subjectAltName": (("DNS", "api"), ("IP Address", "x"))}
     assert tls.peer_allowed(cert, {"api"})

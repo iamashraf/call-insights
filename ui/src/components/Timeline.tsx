@@ -11,9 +11,10 @@ function ToneDot({ cx, cy, payload, index }: { cx?: number; cy?: number; payload
   return <circle key={index} cx={cx} cy={cy} r={5} fill={toneColor(payload.tone)} />;
 }
 
-type Props = { turns: Omit<Turn, "turn_id">[]; moments: Insights["key_moments"] };
+// listMoments false: the moments are listed elsewhere (as findings), so only the chart marks them.
+type Props = { turns: Omit<Turn, "turn_id">[]; moments: Insights["key_moments"]; listMoments?: boolean };
 
-export default function Timeline({ turns, moments }: Props) {
+export default function Timeline({ turns, moments, listMoments = true }: Props) {
   const points: Point[] = turns
     .filter((t) => t.sentiment !== null)
     .map((t) => ({
@@ -55,7 +56,7 @@ export default function Timeline({ turns, moments }: Props) {
           </p>
         </>
       )}
-      {moments.length > 0 && (
+      {listMoments && moments.length > 0 && (
         <>
           <h3>Key moments</h3>
           <ul>

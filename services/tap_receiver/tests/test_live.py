@@ -6,6 +6,7 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
+from insights.analysis import SENTIMENT_DEFINITION
 from pydantic import BaseModel
 from tap_fakes import UUID
 from tap_receiver.live import LiveAnalyzer, LiveCall, SummaryReply
@@ -129,6 +130,7 @@ def test_utterances_are_redacted_posted_and_scored() -> None:
         ) in f.posted
         assert "4111" not in json.dumps(f.chats)
         assert "data" in f.chats[0][0]["content"]
+        assert SENTIMENT_DEFINITION in f.chats[0][0]["content"]
 
     asyncio.run(main())
 

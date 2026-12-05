@@ -23,7 +23,7 @@ x-py-env: &py-env
   SCENARIOS_DIR: /scenarios
   HOST_GATEWAY: ${HOST_GATEWAY:-host.containers.internal}
   HOST_LAN_IP: ${HOST_LAN_IP:?set HOST_LAN_IP in .env}
-  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
   OLLAMA_URL: https://${HOST_GATEWAY:-host.containers.internal}:9443/ollama
   WHISPER_URL: https://${HOST_GATEWAY:-host.containers.internal}:9443/whisper
   API_INTERNAL_URL: https://api:8200

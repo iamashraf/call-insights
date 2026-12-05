@@ -18,7 +18,6 @@
        They must be set before any module loads. -->
   <X-PRE-PROCESS cmd="set" data="disable_system_api_commands=true"/>
   <X-PRE-PROCESS cmd="set" data="disable_system_app_commands=true"/>
-  <X-PRE-PROCESS cmd="exec-set" data="audio_tap_token=cat /run/secrets/audio_tap_token"/>
   <!-- SDES SRTP only. A leg that cannot negotiate it fails (488); it never falls back to RTP. -->
   <X-PRE-PROCESS cmd="set" data="srtp=mandatory:AES_CM_128_HMAC_SHA1_80"/>
 
