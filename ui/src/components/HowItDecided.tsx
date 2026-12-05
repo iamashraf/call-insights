@@ -11,15 +11,17 @@ const tokens = (r: TraceRecord) =>
 const TURN_ID = /^t(0|[1-9][0-9]{0,5})$/; // as insights_worker/quotes.py writes them
 
 /** The turn a quote check names, as the transcript shows it; never the model's id. */
-function turnName(id: string, turns: Insights["turns"]): string {
+function turnName(id: string, turns: Insights["turns"] | null): string {
+  if (turns === null) return "a turn of that run's transcript";
   const match = TURN_ID.exec(id);
   const turn = match ? turns.at(Number(match[1])) : undefined;
   if (!turn || !match) return "a turn not in this transcript";
   return `${turn.speaker === "caller" ? "Caller" : "Agent"} at ${clock(turn.t)}`;
 }
 
-// turns: the transcript the records quote; empty for a failed analysis, whose transcript is not shown.
-export default function HowItDecided({ records, turns }: { records: TraceRecord[]; turns: Insights["turns"] }) {
+// turns: the transcript the records quote; null for a failed analysis, whose transcript is not shown.
+type Props = { records: TraceRecord[]; turns: Insights["turns"] | null };
+export default function HowItDecided({ records, turns }: Props) {
   if (records.length === 0) return <p>No trace records for this step.</p>;
   return (
     <ol className={styles.records}>
@@ -65,7 +67,7 @@ export function FailedTrace({ trace, latest }: { trace: Trace | "error"; latest:
     <section className={styles.card} aria-labelledby="failed-trace">
       <h2 id="failed-trace">{latest ? "Why the latest analysis failed" : "Why the analysis failed"}</h2>
       {latest && <p>The results below are from the earlier analysis.</p>}
-      {trace === "error" ? <p>The trace could not be loaded.</p> : <HowItDecided records={trace.records} turns={[]} />}
+      {trace === "error" ? <p>The trace could not be loaded.</p> : <HowItDecided records={trace.records} turns={null} />}
     </section>
   );
 }

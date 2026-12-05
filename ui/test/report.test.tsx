@@ -318,6 +318,21 @@ describe("call report", () => {
     expect(screen.getByText("Not categorised (analysed before this change)")).toBeTruthy();
   });
 
+  it("names quote checks of a failed trace without claiming the turn is missing", async () => {
+    const checks = [{ turn: "t2", words: "get it back", ok: true, why: null }];
+    const failedTrace = {
+      ...trace([record({ step: "outcome", error: "model unreachable", quote_checks: checks })], "2026-12-03T09:00:00Z"),
+      result: "failed",
+    };
+    fakeApi({ ...SESSION, [ONE]: report(), [TRACE]: { ...TRACED, failed_trace: failedTrace } });
+    open();
+    const why = (await screen.findByRole("heading", { name: "Why the latest analysis failed" })).closest(
+      "section",
+    ) as HTMLElement;
+    expect(within(why).getByText(/Quote check, a turn of that run's transcript: “get it back” found in that turn/)).toBeTruthy();
+    expect(why.textContent).not.toMatch(/not in this transcript/);
+  });
+
   it("says so when the trace of a failed call cannot be loaded", async () => {
     fakeApi({ ...SESSION, [ONE]: detail({ insights: null }, { status: "failed" }), [TRACE]: [500, {}] });
     open();
