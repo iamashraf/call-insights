@@ -91,6 +91,8 @@ class Store:
         if where.day is not None:
             # started_at is a UTC "...Z" string, so its first ten characters are the UTC day.
             query = query.where(func.substr(Call.started_at, 1, 10) == where.day.isoformat())
+            # Only the calls the day chart counts (see dashboard.build).
+            query = query.where(Call.analysis_version == 2, col(Call.overall_sentiment).is_not(None))
         if where.scorecard_missed is not None:
             path = f'$."{where.scorecard_missed}".answer'
             query = query.where(func.json_extract(Call.scorecard, path) == "not_found")

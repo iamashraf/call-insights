@@ -106,11 +106,13 @@ describe("overview", () => {
     expect(search).toBe("");
   });
 
-  it.each(["24 calls", "-0.12 average sentiment"])("%s clears the filter", async (name) => {
+  it.each(["24 calls", "-0.12 average sentiment"])("%s clears the filter and shows as pressed", async (name) => {
     fakeApi({ ...SESSION, [LIST]: [call()] });
     open("/?reason=billing");
+    expect((await button(name)).getAttribute("aria-pressed")).toBe("false");
     await userEvent.click(await button(name));
     expect(search).toBe("");
+    expect((await button(name)).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("opens a linked filter and passes only known parameters to the api", async () => {

@@ -115,7 +115,7 @@ GET `/api/calls` query parameters, all optional and combined with AND. A bad val
 | `needs_review` | `true` or `false`; calls with no review result match neither |
 | `reason` | a reason category |
 | `outcome` | `resolved`, `unresolved`, `escalated`, `abandoned` |
-| `day` | `yyyy-mm-dd`, UTC day of `started_at` |
+| `day` | `yyyy-mm-dd`, UTC day of `started_at`; only calls with a sentiment score, as the day chart counts |
 | `scorecard_missed` | a scorecard item id; calls where its answer is `not_found` |
 
 GET `/api/dashboard`: `calls` counts every call, whatever its status. Every other field counts ready calls only:

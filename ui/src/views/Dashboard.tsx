@@ -244,7 +244,7 @@ export default function Dashboard() {
         <>
           {/* No filter selects by sentiment, so that count, like the total, shows every call. */}
           <div className={styles.counts}>
-            <button type="button" onClick={() => { show({}); }}>
+            <button type="button" aria-pressed={pick.pressed({})} onClick={() => { show({}); }}>
               <b>{data.calls}</b> {data.calls === 1 ? "call" : "calls"}
             </button>
             <button type="button" aria-pressed={pick.pressed(review)} onClick={() => { pick.toggle(review); }}>
@@ -253,7 +253,7 @@ export default function Dashboard() {
             <button type="button" aria-pressed={pick.pressed(resolved)} onClick={() => { pick.toggle(resolved); }}>
               <b>{data.resolved_share === null ? "-" : `${Math.round(data.resolved_share * 100)}%`}</b> resolved
             </button>
-            <button type="button" onClick={() => { show({}); }}>
+            <button type="button" aria-pressed={pick.pressed({})} onClick={() => { show({}); }}>
               <b>{data.average_sentiment?.toFixed(2) ?? "-"}</b> average sentiment
             </button>
           </div>

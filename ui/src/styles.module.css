@@ -200,6 +200,7 @@ form.card {
   position: sticky;
   top: 0;
   max-height: 100vh;
+  box-sizing: border-box; /* the card's padding and border count inside 100vh */
   overflow-y: auto;
 }
 .pane audio {

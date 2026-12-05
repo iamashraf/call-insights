@@ -305,7 +305,8 @@ def test_calls_filter_by_reason_review_day_and_scorecard(env: Any) -> None:
     assert uuids("needs_review=false") == []
     assert uuids("outcome=resolved") == [env.UUID]
     assert uuids("day=2026-12-02") == [env.UUID]
-    assert uuids("day=2026-12-03") == [other]
+    # The day filter lists what the day chart counts: `other` has no sentiment yet.
+    assert uuids("day=2026-12-03") == []
     assert uuids("scorecard_missed=identity_checked") == [env.UUID]
     assert uuids("scorecard_missed=empathy_shown") == []
     assert uuids("reason=billing&day=2026-12-03") == []

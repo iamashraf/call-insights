@@ -201,7 +201,7 @@ class CallFilter(In):
     needs_review: bool | None = None
     reason: ReasonCategory | None = None
     outcome: Outcome | None = None
-    day: date | None = None  # UTC day of started_at
+    day: date | None = None  # UTC day of started_at, scored calls only
     scorecard_missed: str | None = None  # the route checks it is a known item id
 
 
