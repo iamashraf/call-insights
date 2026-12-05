@@ -269,26 +269,39 @@ def test_job_fails_when_over_10_percent_of_utterances_are_skipped(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _whisper(monkeypatch, fail={2, 5})  # 4 of 20, never 3 in a row
-    with pytest.raises(RuntimeError, match="4 of 20") as e:
+    with pytest.raises(RuntimeError, match="4 of 20.*ConnectError"):
         _analyze()
-    assert isinstance(e.value.__cause__, httpx.ConnectError)
 
 
 def test_job_aborts_after_3_failed_utterances_in_a_row(fakes: Fakes, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _whisper(monkeypatch, fail=set(range(10)))  # whisper is down
-    with pytest.raises(RuntimeError, match="ConnectError") as e:
+    with pytest.raises(RuntimeError, match="ConnectError"):
         _analyze()
     assert calls == [0, 0, 1, 1, 2, 2]  # stops, does not wait through all 20
-    assert isinstance(e.value.__cause__, httpx.ConnectError)
 
 
 def test_job_fails_with_the_cause_when_every_request_fails(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _whisper(monkeypatch, fail={0}, n=1)
-    with pytest.raises(RuntimeError, match="ConnectError") as e:
+    with pytest.raises(RuntimeError, match="ConnectError"):
         _analyze()
-    assert isinstance(e.value.__cause__, httpx.ConnectError)
+
+
+def test_whisper_error_text_never_reaches_the_log(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A whisper validation error can quote the transcript; the job log keeps only its class.
+    async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
+        raise ValueError("card 4111 1111 1111 1111 zzwhispermarker")
+
+    monkeypatch.setattr(clients, "transcribe", transcribe)
+    try:
+        _analyze()
+    except RuntimeError:
+        pipeline.logger.exception("analysis failed")
+    assert "ValueError" in caplog.text
+    assert "zzwhispermarker" not in caplog.text and "4111" not in caplog.text
 
 
 def test_short_utterance_is_padded_to_1s_and_end_clamped(

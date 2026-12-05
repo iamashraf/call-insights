@@ -165,6 +165,26 @@ def test_transcript_over_context_fails_before_the_model_call(fake_chat: FakeChat
     assert record.error == "transcript too long for the model context"
 
 
+def test_sentiment_reserves_reply_room_per_turn(fake_chat: FakeChat) -> None:
+    # The sentiment reply costs about 9 tokens a turn: 400 short turns fit a flat 1024-token room, not 4000.
+    turns = [{"id": f"t{i}", "speaker": "caller", "text": "ok"} for i in range(400)]
+    fake_chat.queue = [reply()]
+    assert asyncio.run(run_step("outcome", "system", turns, Out, TraceLog(UUID))) is not None
+    log = TraceLog(UUID)
+    assert asyncio.run(run_step("sentiment", "system", turns, Out, log)) is None
+    assert len(fake_chat.calls) == 1
+    [record] = log.records
+    assert record.error == "transcript too long for the model context"
+
+
+def test_reply_cut_by_the_context_fails_without_a_retry(fake_chat: FakeChat) -> None:
+    fake_chat.queue = [ChatReply(content="{", prompt_tokens=7000, reply_tokens=clients.NUM_CTX - 7000)]
+    log = TraceLog(UUID)
+    assert run(log) is None
+    [record] = log.records
+    assert record.error == "transcript too long for the model context"
+
+
 def test_unknown_prompt_token_count_is_accepted(fake_chat: FakeChat) -> None:
     fake_chat.queue = [reply(tokens=None)]
     assert run(TraceLog(UUID)) is not None

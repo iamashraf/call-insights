@@ -71,8 +71,8 @@ class _Asr:
     error: Exception | None = None
 
     def fail(self, why: str) -> RuntimeError:
-        e = self.error
-        return RuntimeError(f"{why}; last error {type(e).__name__}: {e}")
+        # Class only, raised `from None`: a whisper error text can quote the transcript; this is logged.
+        return RuntimeError(f"{why}; last error {type(self.error).__name__}")
 
 
 async def _transcribe(speaker: Speaker, pcm: bytes, asr: _Asr) -> list[_Piece]:
@@ -95,7 +95,7 @@ async def _transcribe(speaker: Speaker, pcm: bytes, asr: _Asr) -> list[_Piece]:
             asr.failed += 1
             asr.in_a_row += 1
             if asr.in_a_row >= MAX_FAILED_IN_A_ROW:
-                raise asr.fail(f"{asr.in_a_row} utterances in a row failed transcription") from asr.error
+                raise asr.fail(f"{asr.in_a_row} utterances in a row failed transcription") from None
             continue
         asr.in_a_row = 0
         length = len(utt) / 32000  # segment times past the real audio fall in the padding
@@ -235,7 +235,7 @@ async def analyze(meta: Metadata, baseline_wav: bytes, log: TraceLog) -> Insight
             pieces += await _transcribe(speaker, pcm, asr)
         # A transcript with gaps is not published as complete.
         if asr.failed > MAX_SKIPPED * asr.sent:
-            raise asr.fail(f"{asr.failed} of {asr.sent} utterances failed transcription") from asr.error
+            raise asr.fail(f"{asr.failed} of {asr.sent} utterances failed transcription") from None
     except Exception as e:
         counts = {"utterances": asr.sent, "failed": asr.failed}
         _record(log, "transcription", "whisper.cpp", step_at, step_started, counts, type(e).__name__)

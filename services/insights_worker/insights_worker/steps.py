@@ -42,6 +42,7 @@ from insights_worker.trace import TraceLog
 logger = logging.getLogger(__name__)
 
 _REPLY_ROOM = 1024  # tokens
+_SENTIMENT_ROOM_PER_TURN = 10  # tokens; the sentiment reply costs about 9 a turn
 _CHARS_PER_TOKEN = 3  # measured 3.2 on a JSON transcript; rounding down overestimates tokens
 _MAX_LISTED = 10  # errors or failed quotes named in a retry
 
@@ -88,6 +89,9 @@ async def run_step[T: BaseModel](
     ]
     extra: list[dict[str, str]] = []
     usable: T | None = None
+    room = _REPLY_ROOM
+    if step == "sentiment":
+        room = max(room, _SENTIMENT_ROOM_PER_TURN * len(transcript))
     for attempt in (1, 2):
         prompt = [*messages, *extra]
         started_at, started = datetime.now(UTC), time.monotonic()
@@ -99,13 +103,16 @@ async def run_step[T: BaseModel](
         # Ollama cuts an over-long prompt silently and reports the cut count, so estimate before sending.
         # shortcut: chars/token is an estimate and the reply room a guess; use a tokenizer if calls get
         # that long.
-        too_long = sum(len(m["content"]) for m in prompt) // _CHARS_PER_TOKEN >= clients.NUM_CTX - _REPLY_ROOM
+        too_long = sum(len(m["content"]) for m in prompt) // _CHARS_PER_TOKEN >= clients.NUM_CTX - room
         try:
             if not too_long:
                 reply = await clients.chat(prompt, schema)
         except (clients.LLMOutputError, httpx.HTTPError) as e:
             error = failure = type(e).__name__
-        if too_long or (reply and (reply.prompt_tokens or 0) >= clients.NUM_CTX - _REPLY_ROOM):
+        if too_long or (reply and (
+            (reply.prompt_tokens or 0) >= clients.NUM_CTX - room
+            or (reply.prompt_tokens or 0) + (reply.reply_tokens or 0) >= clients.NUM_CTX  # reply was cut
+        )):
             too_long = True
             error, failure = "transcript too long for the model context", "ContextLimit"
         elif reply:
