@@ -208,7 +208,7 @@ Rules:
 - Score the caller's feeling, not how bad the problem is. Calmly reporting a fact, a failed fix or a
   limit, asking a question, or agreeing to wait or try a plan is 0, even when the news is bad.
 - Praise or thanks that does not fit the call (after a failure, a long wait or a poor offer) is sarcasm:
-  score it negative.
+  score it negative. A bare "okay, thanks" stays 0, even after bad news.
 - Pointing out patience, repeat calls, or that an offer does not really help is polite anger: negative.
 - Warm, enthusiastic thanks after a good result is positive.""",
     quoting=False,
