@@ -42,6 +42,7 @@ from insights_worker.trace import TraceLog
 logger = logging.getLogger(__name__)
 
 _REPLY_ROOM = 1024  # tokens
+_CHARS_PER_TOKEN = 3  # measured 3.2 on a JSON transcript; rounding down overestimates tokens
 _MAX_LISTED = 10  # errors or failed quotes named in a retry
 
 
@@ -95,14 +96,16 @@ async def run_step[T: BaseModel](
         checks: list[QuoteCheck] = []
         error: str | None = None  # for the trace
         failure: str | None = None  # a class name, for the log
-        too_long = False
+        # Ollama cuts an over-long prompt silently and reports the cut count, so estimate before sending.
+        # shortcut: chars/token is an estimate and the reply room a guess; use a tokenizer if calls get
+        # that long.
+        too_long = sum(len(m["content"]) for m in prompt) // _CHARS_PER_TOKEN >= clients.NUM_CTX - _REPLY_ROOM
         try:
-            reply = await clients.chat(prompt, schema)
+            if not too_long:
+                reply = await clients.chat(prompt, schema)
         except (clients.LLMOutputError, httpx.HTTPError) as e:
             error = failure = type(e).__name__
-        # shortcut: Ollama truncates silently; this margin guesses the reply room. Count tokens before
-        # sending if calls get that long.
-        if reply and (reply.prompt_tokens or 0) >= clients.NUM_CTX - _REPLY_ROOM:
+        if too_long or (reply and (reply.prompt_tokens or 0) >= clients.NUM_CTX - _REPLY_ROOM):
             too_long = True
             error, failure = "transcript too long for the model context", "ContextLimit"
         elif reply:
@@ -193,7 +196,14 @@ def _sentiment_schema(n: int) -> type[BaseModel]:
 _SENTIMENT = _prompt(
     f"""For every turn id, score the sentiment of the words only, from -1 (very negative) to 1 (very
 positive), with at most two decimals. 0 is neutral. Judge sarcasm by its meaning, not its polite wording.
-{SENTIMENT_DEFINITION}""",
+{SENTIMENT_DEFINITION}
+Rules:
+- Score the caller's feeling, not how bad the problem is. Calmly reporting a fact, a failed fix or a
+  limit, asking a question, or agreeing to wait or try a plan is 0, even when the news is bad.
+- Praise or thanks that does not fit the call (after a failure, a long wait or a poor offer) is sarcasm:
+  score it negative.
+- Pointing out patience, repeat calls, or that an offer does not really help is polite anger: negative.
+- Warm, enthusiastic thanks after a good result is positive.""",
     quoting=False,
 )
 

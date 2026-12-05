@@ -155,6 +155,16 @@ def test_prompt_near_context_limit_fails_the_step(fake_chat: FakeChat) -> None:
     assert record.error == "transcript too long for the model context"
 
 
+def test_transcript_over_context_fails_before_the_model_call(fake_chat: FakeChat) -> None:
+    # Ollama cuts such a prompt silently and reports the cut count, so the reply count cannot catch it.
+    log = TraceLog(UUID)
+    turns = [{"id": f"t{i}", "speaker": "caller", "text": "word " * 100} for i in range(50)]
+    assert asyncio.run(run_step("outcome", "system", turns, Out, log)) is None
+    assert fake_chat.calls == []
+    [record] = log.records
+    assert record.error == "transcript too long for the model context"
+
+
 def test_unknown_prompt_token_count_is_accepted(fake_chat: FakeChat) -> None:
     fake_chat.queue = [reply(tokens=None)]
     assert run(TraceLog(UUID)) is not None
