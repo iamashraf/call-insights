@@ -3,6 +3,7 @@ import io
 import json
 import ssl
 import threading
+import tracemalloc
 import wave
 from pathlib import Path
 from typing import Any
@@ -345,14 +346,14 @@ def test_silent_call_skips_llm(fakes: Fakes) -> None:
 
 
 class Api:
-    def __init__(self, fail: int = 0) -> None:
+    def __init__(self, fail: int = 0, status: int = 503) -> None:
         self.requests: list[tuple[str, str, Any]] = []
-        self.fail = fail
+        self.fail, self.status = fail, status
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         if self.fail:
             self.fail -= 1
-            return httpx.Response(503)
+            return httpx.Response(self.status)
         self.requests.append((req.method, req.url.path, json.loads(req.content)))
         return httpx.Response(202)
 
@@ -588,6 +589,9 @@ def test_entrypoint_only_admits_rec_controller(tmp_path: Path, monkeypatch: pyte
     __main__.main()
     assert seen["http"] == ("allow", {"rec-controller"})
     assert seen["ssl_cert_reqs"] == ssl.CERT_REQUIRED
+    assert (seen["ssl_certfile"], seen["ssl_keyfile"]) == (tls.CERT, tls.KEY)
+    assert seen["ssl_ca_certs"] == str(tls.CA)
+    assert (seen["port"], seen["ws"]) == (8100, "none")
 
 
 def test_quality_is_written_before_insights_ready(tmp_path: Path, fakes: Fakes) -> None:
@@ -838,7 +842,8 @@ def test_success_writes_trace_then_insights(
 
     monkeypatch.setattr(w.storage, "put", put)
     asyncio.run(w.process(UUID))
-    assert [n for n in written if n != "quality.json"] == ["trace.json", "insights.json"]
+    results = [n for n in written if n not in ("quality.json", ".job")]
+    assert results == ["trace.json", "insights.json"]
     assert _trace(w).result == "ready"
     mode = {n: w.storage.path(f"{PREFIX}/{n}").stat().st_mode for n in ("trace.json", "insights.json")}
     assert mode["trace.json"] == mode["insights.json"]
@@ -938,3 +943,306 @@ def test_trace_build_error_is_logged_without_its_message(
     asyncio.run(w.process(UUID))
     assert [r[2]["data"] for r in api.requests] == [{"reason": "TraceError"}]
     assert "trace not built: ValueError" in caplog.text and "secret words" not in caplog.text
+
+
+def test_entrypoint_refuses_a_plain_http_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[object] = []
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("API_INTERNAL_URL", "http://api:8200")
+    monkeypatch.setattr(logging, "setup", lambda service: None)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: started.append(app))
+    with pytest.raises(ValueError, match="https"):
+        __main__.main()
+    with pytest.raises(ValueError, match="https"):
+        app_module.api_client()
+    assert started == []
+
+
+@pytest.mark.parametrize(("status", "attempts"), [(422, 1), (403, 1), (503, app_module.ATTEMPTS)])
+def test_only_server_errors_are_retried(tmp_path: Path, status: int, attempts: int) -> None:
+    api = Api(fail=100, status=status)
+    w = _worker(tmp_path, api)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(w._send("PUT", "/x", {}))
+    assert 100 - api.fail == attempts
+
+
+def test_nan_segment_time_skips_the_utterance_not_the_call(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        start = "NaN" if b"BAD" in req.content else "0"
+        body = '{"segments": [{"start": ' + start + ', "end": 1, "text": "ok"}]}'
+        return httpx.Response(200, content=body.encode())
+
+    monkeypatch.undo()
+    real = clients.transcribe
+    Fakes(monkeypatch)
+    monkeypatch.setattr(clients, "transcribe", real)
+    monkeypatch.setattr(clients, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    monkeypatch.setenv("WHISPER_URL", "https://h/whisper")
+    monkeypatch.setattr(audio, "wav_bytes", lambda pcm: b"BAD" if pcm[:2] == b"\x00\x00" else b"OK")
+    monkeypatch.setattr(
+        pipeline,
+        "utterances",
+        lambda pcm: [(3.0 * i, np.full(16000, i, np.int16).tobytes()) for i in range(20)],
+    )
+    out, log = _analyze()
+    assert log.records[0].counts["failed"] == 2  # the first utterance of each channel
+    assert out.turns
+
+
+def test_stuck_tone_model_costs_one_timeout_not_the_call(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+
+    async def stuck(pcm: bytes) -> tuple[str, float]:
+        calls.append(1)
+        await asyncio.sleep(5)
+        return "angry", 0.9
+
+    monkeypatch.setattr(tone, "classify_async", stuck)
+    monkeypatch.setattr(pipeline, "TONE_TIMEOUT_S", 0.05, raising=False)
+    out, log = _analyze()
+    assert len(calls) == 1 and {t.tone for t in out.turns} == {"unknown"}
+    [record] = [r for r in log.records if r.step == "tone"]
+    assert record.counts == {"clips": 4, "unknown": 5} and record.error == "TimeoutError"
+
+
+@pytest.mark.parametrize("rate", [44100, 48000, 11025, 8000, 16000])
+def test_resampling_in_chunks_gives_the_same_samples(monkeypatch: pytest.MonkeyPatch, rate: int) -> None:
+    x = np.random.default_rng(1).integers(-30000, 30000, rate + 7).astype(np.int16)
+    monkeypatch.setattr(audio, "CHUNK", 10**9, raising=False)
+    whole = audio._to_16k(x, rate)
+    monkeypatch.setattr(audio, "CHUNK", 997, raising=False)
+    assert audio._to_16k(x, rate) == whole and len(whole) == len(x) * 16000 // rate * 2
+
+
+@pytest.mark.parametrize("rate", [44100, 48000])
+def test_resampling_memory_stays_near_the_output_size(rate: int) -> None:
+    x = np.zeros(rate * 600, np.int16)
+    tracemalloc.start()
+    try:
+        out = audio._to_16k(x, rate)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 2 * len(out) + 64 * 2**20
+
+
+def test_job_does_not_walk_the_volume(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+
+    def walk(prefix: str) -> list[str]:
+        raise AssertionError("walked")
+
+    monkeypatch.setattr(w.storage, "list", walk)
+    asyncio.run(w.process(UUID))
+    assert w.storage.get(f"{PREFIX}/insights.json")
+
+
+class Died(BaseException):
+    """Stands in for the process dying: no handler in the worker sees it."""
+
+
+def _die(monkeypatch: pytest.MonkeyPatch, w: Worker, at: str) -> None:
+    """Runs one job that dies during the analysis, between the two result writes, or at the PUT."""
+    with monkeypatch.context() as m:
+        if at == "analysis":
+
+            async def analyze(*a: object) -> None:
+                raise Died
+
+            m.setattr(pipeline, "analyze", analyze)
+        elif at == "writing":
+            real = w.storage.put
+
+            def put(key: str, data: bytes) -> None:
+                if key.endswith("/insights.json"):
+                    raise Died
+                real(key, data)
+
+            m.setattr(w.storage, "put", put)
+        else:
+
+            async def send(*a: object) -> None:
+                raise Died
+
+            m.setattr(w, "_send", send)
+        with pytest.raises(Died):
+            asyncio.run(w.process(UUID))
+
+
+def _restart(tmp_path: Path, api: Api) -> tuple[Worker, list[str]]:
+    """A new worker on the same volume, run until idle; also returns the jobs it requeued."""
+    w = _worker(tmp_path, api)
+    queued: list[str] = []
+
+    async def main() -> None:
+        await w.requeue_unfinished()
+        queued.extend(w.queue._queue)  # type: ignore[attr-defined]
+        runner = asyncio.create_task(w.run())
+        await asyncio.sleep(0.2)
+        await asyncio.wait_for(w.queue.join(), 5)
+        runner.cancel()
+
+    asyncio.run(main())
+    return w, queued
+
+
+def _sent(api: Api) -> list[str]:
+    return [body.get("type", method) for method, _, body in api.requests]
+
+
+def test_a_call_that_keeps_killing_the_worker_is_given_up_on(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    other = "11111111-1111-1111-1111-111111111111"
+    w.storage.put(f"2026/12/03/{other}/metadata.json", metadata(other))
+    _die(monkeypatch, w, "analysis")
+    again = _worker(tmp_path, Api())
+    asyncio.run(again.requeue_unfinished())
+    assert list(again.queue._queue) == [other, UUID]  # type: ignore[attr-defined]  # crashed once: last
+    _die(monkeypatch, w, "analysis")
+    (tmp_path / "2026/12/03" / other / "metadata.json").unlink()
+    api = Api()
+    restarted, queued = _restart(tmp_path, api)
+    assert queued == [] and _sent(api) == ["insights_failed"]
+    assert api.requests[0][2]["data"] == {"reason": "RepeatedCrash"}
+    # asking for it again still runs it, and success forgets the crashes
+    asyncio.run(restarted.process(UUID))
+    assert _sent(api)[-2:] == ["PUT", "insights_ready"]
+    assert not restarted.storage.path(f"{PREFIX}/.job").exists()
+
+
+def test_handled_failure_is_retried_at_each_start_and_leaves_no_marker(
+    tmp_path: Path, fakes: Fakes
+) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    for _ in range(3):
+        fakes.replies["SentimentReply"] = ["not json", "not json"]
+        asyncio.run(w.process(UUID))
+    assert not w.storage.path(f"{PREFIX}/.job").exists()
+    assert _restart(tmp_path, Api())[1] == [UUID]
+
+
+def test_stopping_the_worker_mid_job_is_not_a_crash(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    asyncio.run(w.process(UUID))  # a rerun of a ready call must survive the stop too
+
+    async def slow(*a: object) -> None:
+        await asyncio.sleep(10)
+
+    async def stop() -> None:
+        job = asyncio.create_task(w.process(UUID))
+        await asyncio.sleep(0.1)
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+
+    with monkeypatch.context() as m:
+        m.setattr(pipeline, "analyze", slow)
+        for _ in range(3):
+            asyncio.run(stop())
+    assert _restart(tmp_path, Api())[1] == [UUID]
+
+
+def test_rerun_that_dies_between_the_result_writes_runs_again(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    _die(monkeypatch, w, "writing")
+    api = Api()
+    restarted, queued = _restart(tmp_path, api)
+    assert queued == [UUID] and _sent(api) == ["PUT", "insights_ready"]
+    assert not restarted.storage.path(f"{PREFIX}/.job").exists()
+
+
+def test_calls_analysed_before_markers_are_left_alone(tmp_path: Path) -> None:
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    w.storage.put(f"{PREFIX}/insights.json", b"{}")
+    api = Api()
+    assert _restart(tmp_path, api)[1] == [] and api.requests == []
+
+
+@pytest.mark.parametrize("at", ["publishing", "api down"])
+def test_unpublished_result_is_sent_again_without_analysing(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, at: str
+) -> None:
+    w = _worker(tmp_path, Api(fail=100))
+    _seed(w)
+    if at == "publishing":
+        _die(monkeypatch, w, at)
+    else:
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(w.process(UUID))
+    prompts = len(fakes.prompts)
+    api = Api()
+    restarted, queued = _restart(tmp_path, api)
+    assert queued == [] and len(fakes.prompts) == prompts
+    assert _sent(api) == ["PUT", "insights_ready"] and api.requests[0][2]["storage_prefix"] == PREFIX
+    assert not restarted.storage.path(f"{PREFIX}/.job").exists()
+
+
+def test_unpublished_result_is_sent_again_while_running(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app_module, "REPUBLISH_S", 0.05, raising=False)
+    api = Api(fail=app_module.ATTEMPTS + 2)
+    w = _worker(tmp_path, api)
+    _seed(w)
+
+    async def main() -> None:
+        done = asyncio.Event()
+
+        def reply(req: httpx.Request) -> httpx.Response:
+            response = api(req)
+            if len(api.requests) == 2:
+                done.set()
+            return response
+
+        w.client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(reply), base_url="https://api")
+        runner = asyncio.create_task(w.run())
+        w.submit(UUID)
+        await asyncio.wait_for(done.wait(), 5)
+        runner.cancel()
+
+    asyncio.run(main())
+    assert _sent(api) == ["PUT", "insights_ready"]
+
+
+def test_failed_rerun_keeps_the_unpublished_result(tmp_path: Path, fakes: Fakes) -> None:
+    w = _worker(tmp_path, Api(fail=100))
+    _seed(w)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(w.process(UUID))
+    w.client = _worker(tmp_path, Api()).client
+    fakes.replies["SentimentReply"] = ["not json", "not json"]
+    asyncio.run(w.process(UUID))
+    api = Api()
+    assert _restart(tmp_path, api)[1] == [] and _sent(api) == ["PUT", "insights_ready"]
+
+
+def test_rejected_result_is_not_resent_until_restart(
+    tmp_path: Path, fakes: Fakes
+) -> None:
+    api = Api(fail=100, status=422)
+    w = _worker(tmp_path, api)
+    _seed(w)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(w.process(UUID))
+    assert api.fail == 99 and not w._pending
+    assert w.storage.path(f"{PREFIX}/.job").exists()

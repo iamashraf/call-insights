@@ -103,7 +103,7 @@ def test_events_yields_json_events_only_and_ends_on_disconnect() -> None:
             packet("Content-Type: text/disconnect-notice", b"bye\n"),
         )
         with pytest.raises(EslError):
-            async for e in events(stream):
+            async for e in events(stream, Writer()):
                 got.append(e)
         assert got == [event]
 

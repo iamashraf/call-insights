@@ -13,6 +13,9 @@ log = logging.getLogger(__name__)
 
 MAX_HEADERS = 64
 MAX_BODY = 1024 * 1024
+IDLE_S = 15.0  # silence before a probe, and then the wait for anything back
+# An allowed command (esl-filter, directory/esl.xml) that changes nothing; no channel has this uuid.
+PROBE = "bgapi uuid_exists 00000000-0000-0000-0000-000000000000"
 
 _TAP_EVENTS = ("connect", "connect_failed", "disconnect", "reconnect", "overrun", "server_message", "stopped")
 # Custom subclasses are matched exactly (no wildcard), and every token after CUSTOM is one: keep it last.
@@ -77,10 +80,29 @@ async def login(reader: asyncio.StreamReader, writer: Writer, password: str) -> 
     await _command(reader, writer, SUBSCRIBE)
 
 
-async def events(reader: asyncio.StreamReader) -> AsyncIterator[dict[str, Any]]:
-    """Yields events until the connection ends; bgapi replies are consumed here."""
+async def _read_or_probe(
+    reader: asyncio.StreamReader, writer: Writer, idle_s: float
+) -> tuple[dict[str, str], bytes]:
+    """A peer can vanish without closing the socket, so silence is probed before it is trusted."""
+    read = asyncio.create_task(read_message(reader))  # never cancelled midway unless we give up
+    try:
+        done, _ = await asyncio.wait({read}, timeout=idle_s)
+        if not done:
+            await send(writer, PROBE)
+            done, _ = await asyncio.wait({read}, timeout=idle_s)
+            if not done:
+                raise EslError("no reply to probe")
+        return read.result()
+    finally:
+        read.cancel()
+
+
+async def events(
+    reader: asyncio.StreamReader, writer: Writer, idle_s: float = IDLE_S
+) -> AsyncIterator[dict[str, Any]]:
+    """Yields events until the connection ends or goes dead; bgapi replies are consumed here."""
     while True:
-        headers, body = await read_message(reader)
+        headers, body = await _read_or_probe(reader, writer, idle_s)
         kind = headers.get("Content-Type")
         if kind in ("text/disconnect-notice", "text/rude-rejection"):
             raise EslError("disconnected by FreeSWITCH")

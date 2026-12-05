@@ -30,8 +30,16 @@ def _log_failure(task: asyncio.Task[None]) -> None:
 
 
 class EslLink:
-    def __init__(self, host: str, port: int, ssl_context: ssl.SSLContext | None, password: str) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        ssl_context: ssl.SSLContext | None,
+        password: str,
+        idle_s: float = esl.IDLE_S,
+    ) -> None:
         self.host, self.port = host, port
+        self._idle_s = idle_s
         self._ssl = ssl_context
         self._password = password
         self._writer: asyncio.StreamWriter | None = None
@@ -58,7 +66,7 @@ class EslLink:
             if on_connect:  # a task: it needs the replies this loop reads
                 connected = asyncio.create_task(on_connect())
                 connected.add_done_callback(_log_failure)
-            async for event in esl.events(reader):
+            async for event in esl.events(reader, writer, self._idle_s):
                 try:
                     await handle(event)
                 except Exception as e:  # one bad event must not drop the connection
@@ -128,7 +136,7 @@ def build(env: Mapping[str, str], secrets: Path) -> tuple[EslLink, Controller]:
 async def main() -> None:
     insights_logging.setup("rec-controller")
     link, controller = build(environ, SECRETS)
-    await link.run(controller.handle, controller.sweep)
+    await link.run(controller.handle, controller.sweep_forever)
 
 
 if __name__ == "__main__":

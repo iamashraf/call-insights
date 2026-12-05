@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Protocol
 from weakref import WeakValueDictionary
 
+from insights.tls import peer_allowed
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
@@ -48,14 +49,6 @@ class _Tap:
     expiry: asyncio.TimerHandle | None = None
 
 
-def _peer_names(connection: ServerConnection) -> set[str]:
-    ssl_object = connection.transport.get_extra_info("ssl_object")
-    cert = (ssl_object.getpeercert() if ssl_object else None) or {}
-    names = {value for kind, value in cert.get("subjectAltName", ()) if kind == "DNS"}
-    names |= {value for rdn in cert.get("subject", ()) for key, value in rdn if key == "commonName"}
-    return names
-
-
 def _leftovers(root: Path) -> list[Path]:
     return list(root.glob(f"*/*/*/*/{PART_NAME}"))
 
@@ -86,7 +79,7 @@ class TapServer:
         self._taps: dict[str, _Tap] = {}
         self._closing: set[asyncio.Task[None]] = set()
         self._expiring: set[asyncio.Task[None]] = set()
-        # one per call: opening and finalizing the same call must not overlap
+        # one per call: opening, writing and finalizing the same call must not overlap
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         # not the default executor: live analysis threads must not delay audio files
         self._disk = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tap-disk")
@@ -142,7 +135,8 @@ class TapServer:
     def _check_request(self, connection: ServerConnection, request: Request) -> Response | None:
         if request.path != "/tap":
             return connection.respond(HTTPStatus.NOT_FOUND, "not found\n")
-        if self._client_name not in _peer_names(connection):
+        ssl_object = connection.transport.get_extra_info("ssl_object")
+        if not peer_allowed(ssl_object.getpeercert() if ssl_object else None, {self._client_name}):
             return connection.respond(HTTPStatus.FORBIDDEN, "forbidden\n")
         given = request.headers.get_all("Authorization")
         if len(given) != 1 or not hmac.compare_digest(
@@ -236,9 +230,12 @@ class TapServer:
                 return
             if isinstance(message, bytes):
                 frame = parse_frame(message)
-                offset = tap.session.write(frame)
-                if offset is not None and tap.live:
-                    self._feed(uuid, tap.live, offset, frame.pcm)
+                async with self._lock(uuid):  # a finalize or takeover must not overlap the write
+                    if self._taps.get(uuid) is not tap or tap.ws is not ws:
+                        return
+                    offset = await self._on_disk(partial(tap.session.write, frame))
+                    if offset is not None and tap.live:
+                        self._feed(uuid, tap.live, offset, frame.pcm)
                 continue
             parsed = parse_text(message)
             if isinstance(parsed, Start):

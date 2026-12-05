@@ -17,7 +17,7 @@
 | scenario-runner HTTP | 8300 | yes | api |
 
 Cert identity = service name (CN and DNS SAN). esl-proxy presents the `freeswitch` cert. host proxy cert is `host-proxy` with SAN host.containers.internal. Certs are mounted at `/run/secrets/{ca.crt,tls.crt,tls.key}`; scripts `pki/dev-ca.sh` creates them as podman secrets.
-Each mTLS server enforces the allowed client names, not only the CA. The api internal port also requires the certificate CN to be one of its DNS SANs.
+Each mTLS server enforces the allowed client names, not only the CA. The Python servers take the name from the certificate CN, which must also be one of its DNS SANs (`insights.tls.peer_name`).
 
 Run commands: `python -m api`, `python -m insights_worker`, `python -m rec_controller`, `python -m tap_receiver`, `python -m scenario_runner serve`. Images need the model extras: `tap_receiver[models]`, `insights_worker[models]`, `scenario_runner[piper]`.
 
@@ -29,7 +29,7 @@ Other env the code reads:
 
 | Env | Read by | Default |
 | --- | --- | --- |
-| `UI_ORIGIN` (comma list of browser origins) | api | `https://localhost:8443`, `https://127.0.0.1:8443`, `https://$HOST_LAN_IP:8443` |
+| `UI_ORIGIN` (comma list of browser origins) | api | `https://localhost:8443`, `https://127.0.0.1:8443`, `https://call-analytics.localhost:8443` |
 | `API_DB` | api | `$DATA_DIR/api.sqlite3` |
 | `SECRETS_DIR` | api | `/run/secrets` |
 | `SCENARIOS_BUILD_DIR` (rendered audio) | scenario-runner | `$SCENARIOS_DIR/build` |
@@ -54,14 +54,19 @@ Other files on the shared volume. `Storage.list` hides names that start with a d
 | `.tmp-*` beside any target | `insights.storage` | atomic write in progress |
 | `<DATA_DIR>/pending/<uuid>.json` | rec-controller | answered call not yet completed: `{uuid,source,caller,callee,sip_call_id,started_at,ended_at}` |
 | `<DATA_DIR>/api.sqlite3` | api | default database |
+| `<call folder>/.job` | insights-worker | `writing`, `publish` (result not yet accepted by the api) or a count of jobs that killed the process |
 
 Without a baseline recording there is no `metadata.json` and no job.
+
+A call with no pending record (never seen answered) is recorded as source `softphone` with empty caller, callee and Call-ID. Its start time is estimated from the recording's last write and header duration, so an unreadable header can shift it, even to the next day.
+
+Storage reads refuse symlinks and anything that is not a regular file. insights-worker requires an `https` `API_INTERNAL_URL`. A rerun that dies between writing results runs again at the next start. A call whose job twice killed the worker is not requeued and gets `insights_failed` with reason `RepeatedCrash`.
 
 Package `insights` (owned by analysis) exports:
 - `insights.storage.Storage` protocol: `put(key:str,data:bytes)`, `get(key)->bytes`, `open_writer(key)->BinaryIO` (atomic on close), `list(prefix)->list[str]`, `path(key)->Path`; `LocalStorage(root: Path)` rejects traversal. `call_prefix(uuid, started_at: datetime)->str`.
 - `insights.schemas`: pydantic `Metadata`, `TapStats`, `Insights`, `Findings`, `Trace`, `Turn`, `Event`, `Scenario`, `AudioQuality`, `LegRtp`.
 - `insights.analysis`: `SENTIMENT_DEFINITION`, `REASON_CATEGORIES`, `SCORECARD`.
-- `insights.redact.redact(text)->str`; `insights.logging.setup(service)` (JSON lines); `insights.tls.server_context(...)`, `client_context(...)`, `peer_allowed(peercert, names)`, `allowlist_protocol(names)`.
+- `insights.redact.redact(text)->str`; `insights.logging.setup(service)` (JSON lines); `insights.tls.server_context(...)`, `client_context(...)`, `peer_name(peercert)`, `peer_allowed(peercert, names)`, `allowlist_protocol(names)`.
 - `insights.clients`: async `transcribe(wav_bytes)`, `chat_json(messages, schema)`; `insights.tone`: `await warm()` once at start, then `await classify_async(pcm16k)->(label, conf)` (`classify` is the blocking form); `insights.vad.Segmenter(feed(pcm16k)->list[(start_s, pcm)])`.
 
 ## JSON
@@ -86,6 +91,8 @@ POST `/internal/events` body `{type, call_uuid, at, data}`; types and data:
 | insights-worker | `insights_ready`, `insights_failed`, `PUT /internal/calls/{uuid}` |
 
 Anything else gets 403. `turn_id` is an integer made from the turn's start time and channel. It is unique in a call and rises with time, but is not consecutive. `WS /api/live` passes the number through; the api stores it, and returns it in `live_turns`, as a string. Live `t` and `end` count from tap start; `insights.json` counts from the start of the recording.
+
+rec-controller sends no `call_ended` for a leg that was never answered.
 
 PUT `/internal/calls/{uuid}` body. api reads insights.json from storage.
 
@@ -140,9 +147,11 @@ GET `/api/dashboard`: `calls` counts every call, whatever its status. Every othe
 GET `/api/calls/{uuid}/trace` returns `{trace: Trace|null, failed_trace: Trace|null}`, 404 for an unknown call. A file that is missing or invalid is null. `failed_trace` is set only when there is no `trace` or it started later.
 
 ## scenario-runner
-HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m scenario_runner render|run <id>`. YAML in `scenarios/` per spec B.6.8 plus `description`.
+HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m scenario_runner render|run <id>`. `serve` renders missing or stale audio for every scenario before it listens; a scenario added or edited later renders on its first run. YAML in `scenarios/` per spec B.6.8 plus `description`.
 
 ## FreeSWITCH channel contract
 Inbound legs set channel variables `call_source` (`softphone` or `scenario:<id>`) and `record_path`. Only those legs are tapped. Recording: `/recordings/<uuid>.wav`.
 rec-controller sends `bgapi audio_tap <uuid> start <TAP_URL> {"metadata":{call_source,caller,callee,sip_call_id,call_started_at}}` and `bgapi uuid_exists <uuid>`. esl-filter (`freeswitch/esl-filter/esl_filter.py`) forwards only the exact lines the clients build: rec-controller `userauth`, its `event json ...` subscription, `bgapi audio_tap <uuid> start <TAP_URL> <canonical {"metadata":{...}} JSON>` and `bgapi uuid_exists <uuid>`; scenario-runner `userauth`, `event plain CHANNEL_ANSWER BACKGROUND_JOB`, the fixed originate template (`rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80`, `sip_h_X-Scenario=<id>`, `&playback(<PLAYBACK_DIR>/<id>/caller.wav)`, via `kamailio:5062`) and `bgapi uuid_kill <uuid>`. Anything else closes the connection. Behind it, FreeSWITCH's own ESL user allow-lists apply. Plain `auth` is refused. FreeSWITCH has no system/spawn commands. tap-receiver uses `call_started_at` if it is within a day of the tap's `started_at`.
+
+`bgapi uuid_exists` with the all-zero uuid is also rec-controller's liveness probe, sent after 15 s of silence. Another 15 s of silence reconnects. Unfinished calls are swept on connect and every 60 s.
 Module: https://github.com/iamashraf/mod_audio_tap at the commit in `freeswitch/mod_audio_tap.commit`. Its config takes the bearer token from `auth-bearer-file`. `make module-src` exports it with `git archive` from a local clone (`AUDIO_TAP_SRC`) to `build/mod_audio_tap`, the build context `audiotap` (repo is private; no git credentials in images). The image records the id in `/usr/local/share/mod_audio_tap.commit`. Base image `localhost/freeswitch-base:1.11.4`, built by `make base` from the same export (FreeSWITCH prefix and libwebsockets installed, with headers and pkg-config).

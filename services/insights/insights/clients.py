@@ -15,8 +15,8 @@ _RETRY = "The previous reply did not match the schema. Reply again with only JSO
 
 
 class Segment(BaseModel):
-    start: float
-    end: float
+    start: float = Field(allow_inf_nan=False)
+    end: float = Field(allow_inf_nan=False)
     text: str
 
 

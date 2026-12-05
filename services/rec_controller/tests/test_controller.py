@@ -567,6 +567,84 @@ def test_failed_copy_is_retried_by_the_next_sweep(tmp_path: Path) -> None:
     run(tmp_path, scenario)
 
 
+def test_failed_finish_is_retried_without_an_esl_reconnect(tmp_path: Path) -> None:
+    async def scenario(w: World) -> None:
+        freeswitch(w, alive=set())
+        await w.controller.handle(event("CHANNEL_ANSWER"))
+        await w.controller.drain()
+        w.record()
+        real, failures = w.storage.open_writer, [1, 2]
+
+        def full(key: str) -> BinaryIO:
+            if key.endswith("baseline-stereo.wav") and failures:
+                failures.pop()
+                raise OSError("disk full")
+            return real(key)
+
+        w.storage.open_writer = full  # type: ignore[method-assign]
+        await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE"))
+        await w.controller.drain()
+        assert w.jobs == []
+        sweeper = asyncio.create_task(w.controller.sweep_forever())
+        while not w.jobs:  # noqa: ASYNC110 (the first pass fails too)
+            await asyncio.sleep(0.01)
+        sweeper.cancel()
+        await w.controller.drain()
+        assert w.jobs == [UUID] and not failures
+
+    run(tmp_path, scenario, sweep_every=0.02)
+
+
+def test_a_failing_sweep_does_not_stop_the_timer(tmp_path: Path) -> None:
+    async def scenario(w: World) -> None:
+        passes: list[int] = []
+
+        async def broken() -> None:
+            passes.append(1)
+            raise OSError("volume gone")
+
+        w.controller.sweep = broken  # type: ignore[method-assign]
+        sweeper = asyncio.create_task(w.controller.sweep_forever())
+        while len(passes) < 3:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        sweeper.cancel()
+
+    run(tmp_path, scenario, sweep_every=0.01)
+
+
+@pytest.mark.parametrize(
+    ("answered", "seconds"),
+    [
+        (ANSWERED / 1_000_000, 5),
+        (1764719999.0, 0),  # 2025-12-02T23:59:59Z, and the recording ends after midnight
+    ],
+)
+def test_sweep_finds_a_completed_call_without_walking_the_volume(
+    tmp_path: Path, answered: float, seconds: int
+) -> None:
+    """A recording that could not be removed stays behind after its call was completed."""
+
+    async def scenario(w: World) -> None:
+        freeswitch(w, alive=set())
+        wav_recording(w.recordings / f"{UUID}.wav", seconds, answered + seconds + 2)
+        w.storage.put(f"{PREFIX}/metadata.json", b"{}")
+        listed: list[str] = []
+        real = w.storage.list
+
+        def spy(prefix: str) -> list[str]:
+            listed.append(prefix)
+            return real(prefix)
+
+        w.storage.list = spy  # type: ignore[method-assign]
+        await w.controller.sweep()
+        await w.controller.drain()
+        assert (w.jobs, w.events) == ([], [])
+        assert real("") == [f"{PREFIX}/metadata.json"]
+        assert listed == ["pending/"]
+
+    run(tmp_path, scenario)
+
+
 # --- RTP stats per leg (switch_core_media.c set_stats, FreeSWITCH v1.11.4) ---
 AGENT_LEG = "7a2d3c4b-2222-4333-8444-a55566667777"
 RTP = {
@@ -738,6 +816,7 @@ def test_unanswered_call_gets_no_call_folder(tmp_path: Path) -> None:
         unanswered = {"Caller-Channel-Answered-Time": "0", **rtp_vars()}
         await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE", **unanswered))
         await w.controller.drain()
+        assert w.events == []  # a call_ended alone would leave the api showing it as processing
         assert not any("rtp-" in k for k in w.storage.list(""))
         assert w.storage.list("2025/") == []
 

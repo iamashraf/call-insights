@@ -1,8 +1,8 @@
 """One call's tap-stereo.wav and tap-stats.json. Survives reconnects; owned by the server.
 
 Audio goes straight into a hidden .part file, header first, and is renamed into place at finalize.
-A crash leaves the .part file, which recover() publishes. Opening and finalizing do disk work: the
-server runs both off the event loop. write() only appends one frame (silence is a file extension).
+A crash leaves the .part file, which recover() publishes. Opening, write() and finalizing do disk
+work: the server runs all three off the event loop, one at a time per call.
 """
 
 import json

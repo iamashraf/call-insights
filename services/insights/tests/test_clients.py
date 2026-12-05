@@ -123,3 +123,11 @@ def test_chat_reply_repr_hides_content() -> None:
     reply = clients.ChatReply(content="my private words", prompt_tokens=1, reply_tokens=2)
     assert "private" not in repr(reply) and "private" not in str(reply)
     assert reply.content == "my private words"
+
+
+@pytest.mark.parametrize("time", ["NaN", "Infinity", "1e999"])
+def test_transcribe_rejects_times_that_are_not_finite(monkeypatch: pytest.MonkeyPatch, time: str) -> None:
+    body = '{"segments": [{"start": ' + time + ', "end": 1, "text": "x"}]}'
+    _mock(monkeypatch, lambda r: httpx.Response(200, content=body.encode()))
+    with pytest.raises(ValueError):
+        asyncio.run(clients.transcribe(b"RIFF"))

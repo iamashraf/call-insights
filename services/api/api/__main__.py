@@ -1,4 +1,4 @@
-"""Process wiring: the only module that imports the shared `insights` package."""
+"""Process wiring. Apart from mtls, the only module that imports the shared `insights` package."""
 
 import asyncio
 import contextlib

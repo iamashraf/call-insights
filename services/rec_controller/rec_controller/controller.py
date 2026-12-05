@@ -2,7 +2,8 @@
 
 Nothing here writes to the call path: the commands sent are `audio_tap ... start` and `uuid_exists`.
 The hangup event carries everything needed, so a restart mid-call still completes the call. A hangup
-that is never seen is recovered by sweep() from the recording and the record written at answer.
+that is never seen is recovered by sweep(), run on a timer, from the recording and the record written
+at answer.
 """
 
 import asyncio
@@ -171,6 +172,7 @@ class Controller:
         baseline_wait: float = 5.0,
         retry_delay: float = 2.0,
         query_timeout: float = 5.0,
+        sweep_every: float = 60.0,
     ) -> None:
         self.storage = storage
         self.call_prefix = call_prefix
@@ -183,6 +185,7 @@ class Controller:
         self.baseline_wait = baseline_wait
         self.retry_delay = retry_delay
         self.query_timeout = query_timeout
+        self.sweep_every = sweep_every
         self._queries: dict[str, asyncio.Future[str]] = {}
         self._answered: dict[str, None] = {}
         self._stopped: dict[str, asyncio.Event] = {}
@@ -220,7 +223,8 @@ class Controller:
                     self._spawn(leg.uuid, self._record_stopped(leg))
             elif leg.uuid not in self._finishing:
                 self._finishing.add(leg.uuid)
-                self._spawn(leg.uuid, self._finish(leg))
+                answered = _time(event, "Caller-Channel-Answered-Time") is not None
+                self._spawn(leg.uuid, self._finish(leg, answered))
 
     async def drain(self) -> None:
         while self._tasks:
@@ -333,12 +337,14 @@ class Controller:
             log.warning("recording not removed", extra={"call_uuid": leg.uuid})
         return digest.hexdigest()
 
-    async def _finish(self, leg: Leg) -> None:
+    async def _finish(self, leg: Leg, answered: bool = True) -> None:
         try:
             ended = leg.ended_at or datetime.now(UTC)
             duration = round(max((ended - leg.started_at).total_seconds(), 0.0), 3)
             end = {"ended_at": ended.isoformat(), "duration_s": duration}
-            self._spawn(leg.uuid, self._post("call_ended", leg.uuid, end))
+            # unanswered: no call_started, no job, so call_ended would leave it "processing" for good
+            if answered:
+                self._spawn(leg.uuid, self._post("call_ended", leg.uuid, end))
             try:
                 async with asyncio.timeout(self.baseline_wait):
                     await self._stop_event(leg.uuid).wait()
@@ -364,8 +370,17 @@ class Controller:
     def _forget(self, uuid: str) -> None:
         self.storage.path(f"{PENDING}/{uuid}.json").unlink(missing_ok=True)
 
+    async def sweep_forever(self) -> None:
+        """Runs for as long as an ESL connection lasts; one pass at a time."""
+        while True:
+            try:
+                await self.sweep()
+            except Exception as e:  # the next pass may succeed
+                log.error("sweep failed: %s", type(e).__name__)
+            await asyncio.sleep(self.sweep_every)
+
     async def sweep(self) -> None:
-        """Run on every ESL connect: completes calls whose hangup we never saw."""
+        """Completes calls whose hangup we never saw, and retries those that failed to finish."""
         for uuid in await asyncio.to_thread(self._unfinished):
             if uuid in self._finishing or await self._channel_exists(uuid) is not False:
                 continue
@@ -395,9 +410,6 @@ class Controller:
 
     def _orphan(self, uuid: str) -> Leg | None:
         """The finished call as well as it is known, or None if there is nothing left to do."""
-        if any(key.endswith(f"/{uuid}/metadata.json") for key in self.storage.list("")):
-            self._forget(uuid)
-            return None
         try:
             record = json.loads(self.storage.path(f"{PENDING}/{uuid}.json").read_bytes())
             started: datetime | None = datetime.fromisoformat(record["started_at"])
@@ -425,6 +437,11 @@ class Controller:
             self._forget(uuid)
             return None
         started = started or ended - timedelta(seconds=duration)
+        # a date derived from the recording can fall just after the midnight that follows the real one
+        for day in (started, started - timedelta(days=1)):
+            if self.storage.path(f"{self.call_prefix(uuid, day)}/metadata.json").is_file():
+                self._forget(uuid)
+                return None
         return Leg(uuid, source, caller, callee, sip_call_id, started, max(ended, started))
 
     async def _write_metadata(self, leg: Leg, end: dict[str, Any], baseline: str) -> None:

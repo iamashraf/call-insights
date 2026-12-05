@@ -31,11 +31,11 @@ def server_ssl() -> ssl.SSLContext:
     return ctx
 
 
-def client_ssl(name: str | None = "freeswitch") -> ssl.SSLContext:
+def client_ssl(name: str | None = "freeswitch", cn: str | None = None) -> ssl.SSLContext:
     ctx = ssl.create_default_context()
     CA.configure_trust(ctx)
     if name:
-        CA.issue_cert(name).configure_cert(ctx)
+        CA.issue_cert(name, common_name=cn or name).configure_cert(ctx)  # as pki/issue.sh
     return ctx
 
 
@@ -53,10 +53,11 @@ def run(storage: LocalStorage, scenario: Callable[[Dial, TapServer], Awaitable[N
             name: str | None = "freeswitch",
             path: str = "/tap",
             subprotocols: list[str] | None = None,
+            cn: str | None = None,
         ) -> connect:
             return connect(
                 f"wss://localhost:{port}{path}",
-                ssl=client_ssl(name),
+                ssl=client_ssl(name, cn),
                 subprotocols=["audio-tap.v1"] if subprotocols is None else subprotocols,  # type: ignore[arg-type,list-item]
                 additional_headers={"Authorization": f"Bearer {token}"} if token else {},
             )
@@ -125,6 +126,8 @@ def test_call_end_to_end(storage: LocalStorage) -> None:
         ({"token": "wrong"}, 401),
         ({"token": TOKEN + "x"}, 401),
         ({"name": "api"}, 403),
+        ({"cn": "api"}, 403),  # SAN matches, CN does not
+        ({"name": "api", "cn": "freeswitch"}, 403),
         ({"path": "/other"}, 404),
         ({"subprotocols": []}, 400),
         ({"subprotocols": ["chat"]}, 400),
@@ -390,7 +393,7 @@ def test_shutdown_saves_audio_before_waiting_for_peers(storage: LocalStorage) ->
 OTHER = "7f1c2b3a-1111-4222-8333-944455556666"
 
 
-@pytest.mark.parametrize("slow", ["finalize", "_reload"])
+@pytest.mark.parametrize("slow", ["finalize", "_reload", "write"])
 def test_slow_disk_work_does_not_stall_other_taps(
     storage: LocalStorage, monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
@@ -412,6 +415,8 @@ def test_slow_disk_work_does_not_stall_other_taps(
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as a, dial() as b:
             await a.send(start_msg(resumed=slow == "_reload"))
+            if slow == "write":
+                await send(a, 0)
             await a.send('{"type":"stop","reason":"hangup"}')
             await until(entered.is_set)
             await b.send(start_msg(call_uuid=OTHER))
@@ -449,6 +454,35 @@ def test_late_resume_waits_for_the_finalize_in_progress(
         assert frames_in_wav(storage) == 2
 
     run(storage, scenario, resume_grace=0.05)
+
+
+def test_finalize_waits_for_the_frame_being_written(
+    storage: LocalStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release, entered = threading.Event(), threading.Event()
+    real = CallSession.write
+
+    def blocking(self: CallSession, frame: Any) -> int | None:
+        entered.set()
+        release.wait(2)
+        return real(self, frame)
+
+    monkeypatch.setattr(CallSession, "write", blocking)
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+            await until(entered.is_set)
+            closing = asyncio.create_task(tap.close())
+            await asyncio.sleep(0.1)
+            overtaken = done(storage)
+            release.set()
+            await closing
+        assert not overtaken
+        assert frames_in_wav(storage) == 1
+
+    run(storage, scenario)
 
 
 def test_recover_publishes_what_a_crash_left(storage: LocalStorage) -> None:

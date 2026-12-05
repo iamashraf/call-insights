@@ -27,13 +27,23 @@ def client_context(ca: Path = CA, cert: Path = CERT, key: Path = KEY) -> ssl.SSL
     return ctx
 
 
+def peer_name(peercert: Mapping[str, Any] | None) -> str | None:
+    """The service a verified peer certificate (SSLObject.getpeercert()) names.
+
+    That is its CN, which must also be one of its DNS SANs; None otherwise.
+    """
+    cert = peercert or {}
+    dns = {value for kind, value in cert.get("subjectAltName", ()) if kind == "DNS"}
+    for rdn in cert.get("subject", ()):
+        for key, value in rdn:
+            if key == "commonName" and value in dns:
+                return str(value)
+    return None
+
+
 def peer_allowed(peercert: Mapping[str, Any] | None, allowed: Collection[str]) -> bool:
-    """True if a verified peer certificate (SSLObject.getpeercert()) names an allowed service."""
-    if not peercert:
-        return False
-    names = {v for k, v in peercert.get("subjectAltName", ()) if k == "DNS"}
-    names |= {v for rdn in peercert.get("subject", ()) for k, v in rdn if k == "commonName"}
-    return not names.isdisjoint(allowed)
+    """True if peer_name() is one of the allowed services."""
+    return peer_name(peercert) in allowed
 
 
 def allowlist_protocol(allowed: Collection[str]) -> type[asyncio.Protocol]:

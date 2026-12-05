@@ -1,3 +1,5 @@
+import os
+import threading
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -76,3 +78,38 @@ def test_call_prefix_rejects_bad_uuid(bad: str) -> None:
 def test_call_prefix_rejects_naive_time() -> None:
     with pytest.raises(ValueError):
         call_prefix(UUID, datetime(2026, 12, 2))
+
+
+def test_get_refuses_a_symlink(tmp_path: Path) -> None:
+    s = LocalStorage(tmp_path)
+    s.put("c/real", b"x")
+    (tmp_path / "c/link").symlink_to(tmp_path / "c/real")
+    with pytest.raises(OSError):
+        s.get("c/link")
+
+
+def test_get_refuses_a_fifo_without_blocking(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "pipe")
+    got: list[BaseException] = []
+
+    def read() -> None:
+        try:
+            LocalStorage(tmp_path).get("pipe")
+        except OSError as e:
+            got.append(e)
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    thread.join(2)
+    assert not thread.is_alive() and got
+
+
+def test_find_call(tmp_path: Path) -> None:
+    s = LocalStorage(tmp_path)
+    assert s.find_call(UUID) is None
+    s.put(f"junk/{UUID}/metadata.json", b"")
+    s.put(f"2026/12/01/{UUID}/tap-stereo.wav", b"")  # no metadata: not a finished call
+    s.put(f"2026/12/02/{UUID}/metadata.json", b"")
+    assert s.find_call(UUID) == f"2026/12/02/{UUID}"
+    with pytest.raises(ValueError):
+        s.find_call("*")

@@ -80,6 +80,56 @@ def test_esl_session_logs_in_and_sends_tap_command(monkeypatch: pytest.MonkeyPat
     assert handled == [{"Event-Name": "CHANNEL_ANSWER"}]
 
 
+PROBE = "bgapi uuid_exists 00000000-0000-0000-0000-000000000000"
+
+
+@pytest.mark.parametrize("replies", [False, True])
+def test_a_silent_connection_is_probed_and_dropped_only_if_unanswered(replies: bool) -> None:
+    """FreeSWITCH can vanish without closing the socket, and an idle one sends nothing either."""
+    probes: list[str] = []
+
+    async def freeswitch(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        ok = b"Content-Type: command/reply\nReply-Text: +OK\n\n"
+        writer.write(b"Content-Type: auth/request\n\n")
+        try:
+            for _ in range(2):
+                await reader.readuntil(b"\n\n")
+                writer.write(ok)
+            while True:
+                probes.append((await reader.readuntil(b"\n\n")).decode().strip())
+                if replies:
+                    writer.write(ok)
+        except (asyncio.IncompleteReadError, ConnectionError):
+            writer.close()
+
+    async def handle(event: dict[str, Any]) -> None:
+        pass
+
+    async def main() -> None:
+        server = await asyncio.start_server(freeswitch, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        link = app.EslLink("127.0.0.1", port, None, "pw", idle_s=0.1)
+        session = asyncio.create_task(link.session(handle))
+        done, _ = await asyncio.wait({session}, timeout=0.8)
+        if replies:
+            assert not done and len(probes) >= 3
+            session.cancel()
+        else:
+            assert done and isinstance(session.exception(), EslError)
+        await asyncio.wait({session})
+        server.close()
+
+    asyncio.run(main())
+    assert set(probes) == {PROBE}
+
+
+def test_compose_gives_rec_controller_an_init_process() -> None:
+    """Python as PID 1 has no SIGTERM handler, so the kernel drops the signal."""
+    compose = (Path(__file__).parents[3] / "compose.yaml").read_text()
+    service = compose.split("\n  rec-controller:\n")[1].split("\n\n")[0]
+    assert "\n    init: true" in service
+
+
 def test_build_wires_insights(tmp_path: Path) -> None:
     ca = trustme.CA()
     ca.cert_pem.write_to_path(tmp_path / "ca.crt")

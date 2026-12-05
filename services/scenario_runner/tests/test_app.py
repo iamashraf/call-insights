@@ -19,6 +19,7 @@ UUID = "22222222-2222-2222-2222-222222222222"
 def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     monkeypatch.setenv("SCENARIOS_DIR", str(SCENARIOS))
     monkeypatch.setenv("SCENARIOS_BUILD_DIR", str(tmp_path))
+    monkeypatch.delenv("ESL_PORT", raising=False)
     secret = tmp_path / "esl_password"
     secret.write_text("pw\n")
     monkeypatch.setattr(runner, "ESL_PASSWORD_FILE", secret)
@@ -34,7 +35,7 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
 
     async def originate(scenario_id: str, playback: str, **kw: object) -> str:
         assert playback == f"/scenarios/{scenario_id}/caller.wav"
-        assert kw["password"] == "pw" and kw["host"] == "freeswitch" and kw["port"] == 8022
+        assert kw["password"] == "pw" and kw["host"] == "freeswitch" and kw["port"] == 8023
         return UUID
 
     monkeypatch.setattr(render, "render", fake_render)
@@ -88,6 +89,24 @@ def test_entrypoint_only_admits_api(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(logging, "setup", lambda service: None)
     monkeypatch.setattr(tls, "allowlist_protocol", lambda names: ("allow", frozenset(names)))
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(kw))
+    monkeypatch.setattr(runner, "render_all", lambda: None)
     __main__.main()
     assert seen["http"] == ("allow", {"api"})
     assert seen["ssl_cert_reqs"] == ssl.CERT_REQUIRED
+
+
+def test_serve_renders_every_scenario_before_listening(
+    env: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    source = tmp_path / "scenarios"
+    source.mkdir()
+    (source / "ivr-loop.yaml").write_text((SCENARIOS / "ivr-loop.yaml").read_text())
+    (source / "broken.yaml").write_text("{not yaml")
+    monkeypatch.setenv("SCENARIOS_DIR", str(source))
+    monkeypatch.setattr(sys, "argv", ["scenario_runner", "serve"])
+    monkeypatch.setattr(logging, "setup", lambda service: None)
+    monkeypatch.setattr(tls, "allowlist_protocol", lambda names: None)
+    rendered: list[int] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: rendered.append(len(env)))
+    __main__.main()
+    assert rendered == [1]  # the good one is done before listening; the broken one did not stop it

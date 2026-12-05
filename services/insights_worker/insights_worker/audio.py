@@ -8,17 +8,23 @@ import numpy as np
 RATE = 16000
 MAX_SECONDS = 3600  # the file is input: bound memory use
 MAX_BYTES = MAX_SECONDS * 48000 * 4 + 65536  # largest accepted WAV, checked before reading
+CHUNK = 1 << 18  # output samples resampled at once: the float working arrays are many times larger
 
 
 def _to_16k(x: np.ndarray, rate: int) -> bytes:
-    if rate % RATE == 0:
-        step = rate // RATE
-        out = x[: len(x) // step * step].reshape(-1, step).mean(axis=1)
-    else:
-        # shortcut: linear interpolation, fine for upsampling 8 kHz telephony; use a proper
-        # polyphase resampler if recordings at 44.1/48 kHz-family odd rates ever appear.
-        out = np.interp(np.arange(len(x) * RATE // rate) * rate / RATE, np.arange(len(x)), x)
-    return out.astype(np.int16).tobytes()
+    out = np.empty(len(x) * RATE // rate, dtype=np.int16)
+    for a in range(0, len(out), CHUNK):
+        b = min(a + CHUNK, len(out))
+        if rate % RATE == 0:
+            step = rate // RATE
+            out[a:b] = x[a * step : b * step].reshape(-1, step).mean(axis=1)
+        else:
+            # shortcut: linear interpolation, fine for upsampling 8 kHz telephony; use a proper
+            # polyphase resampler if recordings at 44.1/48 kHz-family odd rates ever appear.
+            at = np.arange(a, b) * rate / RATE
+            lo, hi = a * rate // RATE, min(int(at[-1]) + 2, len(x))
+            out[a:b] = np.interp(at, np.arange(lo, hi), x[lo:hi])
+    return out.tobytes()
 
 
 def split_stereo(data: bytes) -> tuple[bytes, bytes]:

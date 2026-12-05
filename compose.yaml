@@ -149,6 +149,7 @@ services:
 
   rec-controller:
     <<: *py
+    init: true   # python as PID 1 would ignore SIGTERM
     build: {context: ., dockerfile: services/rec_controller/Containerfile}
     image: localhost/call-insights-rec-controller
     networks: [internal]

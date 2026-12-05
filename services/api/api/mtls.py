@@ -9,6 +9,7 @@ import ssl
 from pathlib import Path
 from typing import Any
 
+from insights.tls import peer_name
 from starlette.types import Receive, Scope, Send
 from uvicorn import Config
 from uvicorn.protocols.http.h11_impl import H11Protocol
@@ -16,17 +17,6 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 log = logging.getLogger("api")
 
 ALLOWED_CLIENTS = frozenset({"rec-controller", "tap-receiver", "insights-worker"})
-
-
-def peer_name(peercert: dict[str, Any] | None) -> str | None:
-    """The service name: the certificate's CN, which must also be one of its DNS SANs."""
-    cert = peercert or {}
-    dns = {value for kind, value in cert.get("subjectAltName", ()) if kind == "DNS"}
-    for rdn in cert.get("subject", ()):
-        for key, value in rdn:
-            if key == "commonName" and value in dns:
-                return str(value)
-    return None
 
 
 class AllowListProtocol(H11Protocol):

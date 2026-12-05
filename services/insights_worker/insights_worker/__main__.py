@@ -8,11 +8,12 @@ import uvicorn
 from insights import logging, tls
 from insights.storage import LocalStorage
 
-from insights_worker.app import Worker, create_app
+from insights_worker.app import Worker, api_url, create_app
 
 
 def main() -> None:
     logging.setup("insights-worker")
+    api_url()  # fail at start, not after a call's analysis
     worker = Worker(LocalStorage(Path(os.environ.get("DATA_DIR", "/data/calls"))))
     uvicorn.run(
         create_app(worker),

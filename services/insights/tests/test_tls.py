@@ -129,3 +129,13 @@ def test_peer_allowed() -> None:
     assert not tls.peer_allowed(cert, {"x"})
     assert not tls.peer_allowed(None, {"api"})
     assert not tls.peer_allowed({}, {"api"})
+
+
+@pytest.mark.parametrize(("cn", "san"), [("api", "other"), ("other", "api"), (None, "api"), ("api", None)])
+def test_peer_name_needs_the_cn_to_be_a_dns_san(cn: str | None, san: str | None) -> None:
+    cert = {
+        "subject": ((("commonName", cn),),) if cn else (),
+        "subjectAltName": (("DNS", san),) if san else (),
+    }
+    assert tls.peer_name(cert) is None
+    assert not tls.peer_allowed(cert, {"api"})

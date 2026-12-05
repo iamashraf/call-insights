@@ -3,6 +3,7 @@
 import io
 import os
 import re
+import stat
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +18,7 @@ class Storage(Protocol):
     def get(self, key: str) -> bytes: ...
     def open_writer(self, key: str) -> BinaryIO: ...
     def list(self, prefix: str) -> list[str]: ...
+    def find_call(self, uuid: str) -> str | None: ...
     def path(self, key: str) -> Path: ...
 
 
@@ -76,7 +78,16 @@ class LocalStorage:
             f.write(data)
 
     def get(self, key: str) -> bytes:
-        return self.path(key).read_bytes()
+        """Regular files only: other services write this volume, and a FIFO would block the reader."""
+
+        # shortcut: only the last component is checked for a symlink; path() keeps the others in the root.
+        def opener(path: str, flags: int) -> int:
+            return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+        with open(self.path(key), "rb", opener=opener) as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise OSError("not a regular file")
+            return f.read()
 
     def open_writer(self, key: str) -> BinaryIO:
         target = self.path(key)
@@ -94,3 +105,11 @@ class LocalStorage:
             if not f.startswith(".")
         )
         return sorted(k for k in keys if k.startswith(prefix))
+
+    def find_call(self, uuid: str) -> str | None:
+        """`yyyy/mm/dd/uuid` of the call with metadata.json. Visits day folders, not their files."""
+        if not UUID_RE.fullmatch(uuid):
+            raise ValueError("invalid call uuid")
+        year, two = "[0-9]" * 4, "[0-9]" * 2
+        found = min(self.root.glob(f"{year}/{two}/{two}/{uuid}/metadata.json"), default=None)
+        return None if found is None else found.parent.relative_to(self.root).as_posix()

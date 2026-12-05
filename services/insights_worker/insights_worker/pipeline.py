@@ -44,6 +44,7 @@ MAX_FAILED_IN_A_ROW = 3  # whisper is down or hung: stop instead of timing out o
 MAX_SKIPPED = 0.10  # share of utterances that may be skipped before the transcript counts as broken
 MIN_ASR_BYTES = 32000  # 1 s at 16 kHz s16le; some whisper builds return nothing for shorter audio
 MIN_TONE_S = 1.0
+TONE_TIMEOUT_S = 120.0  # per clip; a hung model must not hold the queue
 THRESHOLD = 0.25  # sentiment label and trajectory dead band
 MISMATCH_TONES = {"angry", "sad", "disgusted"}
 # Empty, or exactly one whisper marker such as [BLANK_AUDIO], (music) or *sighs*.
@@ -250,15 +251,23 @@ async def analyze(meta: Metadata, baseline_wav: bytes, log: TraceLog) -> Insight
 
     step_at, step_started = datetime.now(UTC), time.monotonic()
     tones: list[tuple[Tone, float]] = []
+    clips, tone_error = 0, None
     for p in merged:
+        result: tuple[Tone, float] = ("unknown", 0.0)
         if use_tone and p.end - p.t >= MIN_TONE_S:
-            clip = audio.clip(channels[p.speaker], p.t, p.end)
-            tones.append(await tone.classify_async(clip))
-        else:
-            tones.append(("unknown", 0.0))
-    clips = sum(use_tone and p.end - p.t >= MIN_TONE_S for p in merged)
+            clips += 1
+            if tone_error is None:
+                clip = audio.clip(channels[p.speaker], p.t, p.end)
+                try:
+                    result = await asyncio.wait_for(tone.classify_async(clip), TONE_TIMEOUT_S)
+                except TimeoutError:
+                    # The one tone thread is still busy, so every later clip would time out too.
+                    tone_error = "TimeoutError"
+                    logger.warning("tone timed out; tones are unknown", extra={"call_uuid": meta.call_uuid})
+        tones.append(result)
     unknown = sum(name == "unknown" for name, _ in tones)
-    _record(log, "tone", tone.MODEL_NAME, step_at, step_started, {"clips": clips, "unknown": unknown})
+    counts = {"clips": clips, "unknown": unknown}
+    _record(log, "tone", tone.MODEL_NAME, step_at, step_started, counts, tone_error)
 
     # Unfiltered, so turn id tN is position N in `turns` (quotes map back by position).
     transcript = [
