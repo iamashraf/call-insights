@@ -74,7 +74,7 @@ def run_main(
     path = tmp_path / "judge.jsonl"
     path.write_text("".join(first(i, ["outcome"]).model_dump_json() + "\n" for i in status))
     monkeypatch.setenv("JUDGE_MODEL", "judge-test")
-    # insights_worker.judge is written separately; main() imports it only when it runs.
+    # main() imports insights_worker.judge only when it runs, so install the fake before.
     module = types.ModuleType("insights_worker.judge")
     module.judge = fake  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "insights_worker.judge", module)

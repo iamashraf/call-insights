@@ -381,7 +381,7 @@ def test_stats_without_next_seq_still_reopen(storage: LocalStorage) -> None:
     del old["next_seq"]  # written before next_seq existed
     storage.put(f"{PREFIX}/tap-stats.json", json.dumps(old).encode())
     again = CallSession(storage, PREFIX, resumed=True, last_seq=5)
-    feed(again, 6)  # loss taken from ts_ms, as before
+    feed(again, 6)  # loss taken from ts_ms
     again.finalize(complete=True)
     assert stats(storage)["frames_missing"] == 4
 

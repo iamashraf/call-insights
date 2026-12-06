@@ -35,7 +35,6 @@ METADATA: dict[str, Any] = {
     "tap": {"status": "partial", "frames_dropped": 3, "reconnects": 1},
     "files": {"baseline": {"name": "baseline-stereo.wav", "sha256": "0" * 64}, "tap": None},
 }
-# spec B.6.5, verbatim shape
 INSIGHTS: dict[str, Any] = {
     "call_uuid": UUID,
     "source": "softphone",

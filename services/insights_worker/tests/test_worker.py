@@ -229,7 +229,7 @@ def test_trajectory(scores: list[float], expected: str) -> None:
 def test_each_utterance_is_transcribed_alone_at_its_offset(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Whole-channel whisper invents text in long silences and misplaces times (real e2e run).
+    # Whole-channel whisper invents text in long silences and misplaces times.
     sent: list[int] = []
 
     async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:

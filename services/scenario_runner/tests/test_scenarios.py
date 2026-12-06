@@ -4,7 +4,7 @@ import pytest
 from scenario_runner.library import UnknownScenario, load
 
 SCENARIOS = Path(__file__).parents[3] / "scenarios"
-EXPECTED = {  # amendment 10 and spec B.6.8
+EXPECTED = {  # scenario id: (outcome, trend)
     "billing-dispute": ("resolved", "improved"),
     "password-reset": ("resolved", "flat"),
     "cancel-service": ("unresolved", "worsened"),

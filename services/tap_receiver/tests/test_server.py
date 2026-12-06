@@ -554,7 +554,7 @@ def test_frames_lost_on_a_dead_connection_count_at_a_stop_with_no_frames(storage
     ("sent", "dropped"),
     [
         (10, 5),  # the 5 dropped mid-call are the seq hole already counted: not counted twice
-        ("x", 5),  # unknown counts: the stop is trusted as before
+        ("x", 5),  # unknown counts: the stop is trusted
         (None, None),
         (-1, 0),
         (2, 0),  # fewer than arrived: nothing to add

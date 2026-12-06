@@ -35,9 +35,6 @@ def check(name: str, cond: bool, got: object = "") -> None:
     failed |= not cond
 
 
-# --- stub upstream -------------------------------------------------------------------------
-
-
 class Stub(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     seen: list[str] = []
@@ -111,9 +108,6 @@ def serve(port: int, tls: ssl.SSLContext | None = None, host: str = "127.0.0.1")
     if tls:
         srv.socket = tls.wrap_socket(srv.socket, server_side=True)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-
-
-# --- client --------------------------------------------------------------------------------
 
 
 def ctx(
@@ -226,9 +220,6 @@ def run_parallel(*fns) -> None:
         t.join()
 
 
-# --- host proxy ----------------------------------------------------------------------------
-
-
 # What tap-receiver and insights-worker call (services/insights/insights/clients.py).
 CALLS = (("POST", "/ollama/api/chat", "/api/chat"), ("POST", "/whisper/inference", "/inference"))
 REFUSED = (
@@ -304,8 +295,6 @@ def host() -> None:
 
     run_parallel(slow, fast)
 
-
-# --- ui ------------------------------------------------------------------------------------
 
 HEADERS = ("strict-transport-security", "x-content-type-options", "x-frame-options", "referrer-policy")
 

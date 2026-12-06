@@ -5,7 +5,7 @@ from api.db import Call, Store
 from insights.storage import call_prefix
 
 UUID = "0b6f9a52-1111-4222-8333-444455556666"
-# The calls table as build/v0.1 (71fa309) created it.
+# An older calls table, without the columns added since.
 OLD = """
 CREATE TABLE calls (
     uuid VARCHAR NOT NULL, source VARCHAR NOT NULL, caller VARCHAR NOT NULL, callee VARCHAR NOT NULL,
