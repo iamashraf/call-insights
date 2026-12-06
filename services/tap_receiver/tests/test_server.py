@@ -90,6 +90,11 @@ def done(storage: LocalStorage) -> bool:
     return storage.path(f"{PREFIX}/tap-stats.json").exists()
 
 
+async def on_disk(storage: LocalStorage, frames: int) -> None:
+    part = storage.path(f"{PREFIX}/.tap-stereo.wav.part")
+    await until(lambda: part.is_file() and part.stat().st_size == 44 + frames * 1280)
+
+
 async def send(ws: ClientConnection, *seqs: int) -> None:
     for i in seqs:
         await ws.send(frame(i))
@@ -519,10 +524,7 @@ def test_frames_lost_on_a_dead_connection_count_at_a_stop_with_no_frames(storage
         async with dial() as ws:
             await ws.send(start_msg())
             await send(ws, *range(10))
-        part = storage.path(f"{PREFIX}/.tap-stereo.wav.part")
-        await until(
-            lambda: part.is_file() and part.stat().st_size == 44 + 10 * 1280
-        )  # a takeover drops unread frames
+        await on_disk(storage, 10)  # a takeover drops frames the old connection has not read
         # the module wrote 10..14 to the dead connection; 15..19 were still queued at stop
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=14))
@@ -582,8 +584,7 @@ def test_gap_flag_frames_are_accepted(storage: LocalStorage) -> None:
             await ws.send(start_msg())
             await send(ws, 0)
             await ws.send(frame(5, flags=1))  # after an overrun
-        part = storage.path(f"{PREFIX}/.tap-stereo.wav.part")
-        await until(lambda: part.is_file() and part.stat().st_size == 44 + 6 * 1280)  # before takeover
+        await on_disk(storage, 6)  # before the takeover
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=5))
             await ws.send(frame(6, flags=1))  # first frame after a reconnect
@@ -689,7 +690,7 @@ def test_receiver_restart_then_stop_with_no_frame_counts_the_lost_frames(storage
         async with dial() as ws:
             await ws.send(start_msg())
             await send(ws, *range(5))
-            await asyncio.sleep(0.1)
+            await on_disk(storage, 5)
             await tap.close()
 
     async def after(dial: Dial, tap: TapServer) -> None:
@@ -708,7 +709,7 @@ def test_receiver_restart_mid_call(storage: LocalStorage) -> None:
         async with dial() as ws:
             await ws.send(start_msg())
             await send(ws, *range(5))
-            await asyncio.sleep(0.1)
+            await on_disk(storage, 5)
             await tap.close()  # the receiver stops; the call goes on
         assert stats(storage)["complete"] is False
 

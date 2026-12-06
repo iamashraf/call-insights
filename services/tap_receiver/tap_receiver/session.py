@@ -273,6 +273,10 @@ class CallSession:
                 self._file.close()
                 closed = True
             finally:
+                # next_seq null until the final stats land: a crash after the publish below must not
+                # leave an older next_seq beside newer audio, so the next resume uses the ts_ms rule
+                stats = (self.received, self.missing, self.reconnects, self.gaps)
+                _put_stats(self._storage, self._prefix, *stats, False, None)
                 durable = _publish(self._part) and closed
         finally:
             _put_stats(

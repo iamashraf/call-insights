@@ -284,9 +284,10 @@ def test_finalize_failure_closes_the_file_and_still_writes_stats(
     calls: list[object] = []
 
     def fail(*args: object) -> None:
-        # LocalStorage.put syncs and renames too, so only the audio's sync (first) or rename fails
+        # LocalStorage.put syncs and renames too, so only the audio's sync (second, after the
+        # stats written before the publish) or rename fails
         calls.append(args[0])
-        if (broken == "fsync" and len(calls) == 1) or str(args[0]).endswith(".part"):
+        if (broken == "fsync" and len(calls) == 2) or str(args[0]).endswith(".part"):
             raise OSError("disk")
         real(*args)
 
@@ -383,3 +384,32 @@ def test_stats_without_next_seq_still_reopen(storage: LocalStorage) -> None:
     feed(again, 6)  # loss taken from ts_ms, as before
     again.finalize(complete=True)
     assert stats(storage)["frames_missing"] == 4
+
+
+def test_stats_lost_after_publish_fall_back_to_the_ts_rule(
+    storage: LocalStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = CallSession(storage, PREFIX)
+    for i in range(5):
+        feed(first, i)
+    first.finalize(complete=False)  # stats say next_seq 5
+    second = CallSession(storage, PREFIX, resumed=True, last_seq=4)
+    for i in range(5, 10):
+        feed(second, i)
+    real = storage.put
+
+    def crash_after_publish(key: str, data: bytes) -> None:
+        if storage.path(f"{PREFIX}/tap-stereo.wav").is_file() and not storage.path(PART).exists():
+            raise OSError("crash")  # the audio is published; the final stats never land
+        real(key, data)
+
+    monkeypatch.setattr(storage, "put", crash_after_publish)
+    with pytest.raises(OSError):
+        second.finalize(complete=True)
+    monkeypatch.undo()
+    assert read_wav(storage)[0] == 10 * 320
+    third = CallSession(storage, PREFIX, resumed=True, last_seq=12)  # 10..12 lost
+    feed(third, 13)
+    third.finalize(complete=True)
+    assert read_wav(storage)[0] == 14 * 320  # not padded from a stale next_seq 5
+    assert stats(storage)["frames_missing"] == 3
