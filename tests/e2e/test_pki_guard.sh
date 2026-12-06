@@ -60,4 +60,25 @@ out=$(PATH="$t/bin:/usr/bin:/bin" PODMAN="$t/bin/podman" LOG="$log" HAS_CA=1 PKI
   sh "$repo/pki/dev-ca.sh" 2>&1); rc=$?
 [ $rc = 0 ] && ! grep -q '^secret create' "$log" && ok "ca.key present: runs as before" || bad "ca.key present: runs as before"
 
+# Legacy CA (no name constraints): never replaced without PKI_NEW_CA=1.
+legacy() { # case: a repo with an unconstrained, valid CA
+  repo="$t/$1"; log="$t/$1.log"; mkdir -p "$repo/pki" "$repo/secrets/pki"; : > "$log"
+  cp "$here/pki/dev-ca.sh" "$repo/pki/"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj /CN=old \
+    -keyout "$repo/secrets/pki/ca.key" -out "$repo/secrets/pki/ca.crt" 2>/dev/null
+  fp=$(openssl x509 -in "$repo/secrets/pki/ca.crt" -noout -fingerprint)
+}
+runl() { out=$(PATH="$t/bin:/usr/bin:/bin" PODMAN="$t/bin/podman" LOG="$log" HAS_CA=1 PKI_NEW_CA="$1" \
+  HOST_LAN_IP=192.168.1.2 sh "$repo/pki/dev-ca.sh" $2 2>&1); rc=$?; }
+kept() { [ "$(openssl x509 -in "$repo/secrets/pki/ca.crt" -noout -fingerprint)" = "$fp" ]; }
+
+legacy old1; runl "" --rotate
+[ $rc != 0 ] && kept && ! grep -q '^run ' "$log" && echo "$out" | grep -q 'no name constraints' && echo "$out" | grep -qF 'PKI_NEW_CA=1' \
+  && ok "legacy CA, --rotate: clear message, CA kept" || bad "legacy CA, --rotate: clear message, CA kept"
+legacy old2; runl "" ""
+[ $rc = 0 ] && kept && echo "$out" | grep -q 'warning.*no name constraints' \
+  && ok "legacy CA, plain run: warns and keeps working" || bad "legacy CA, plain run: warns and keeps working"
+legacy old3; runl 1 --rotate
+[ $rc = 0 ] && ! kept && ok "legacy CA, PKI_NEW_CA=1 --rotate: replaced on purpose" || bad "legacy CA, PKI_NEW_CA=1 --rotate: replaced on purpose"
+
 exit $fail

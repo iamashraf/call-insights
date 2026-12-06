@@ -5,7 +5,11 @@
 # gitignored secrets/ folder with mode 600.
 # usage: pki/dev-ca.sh            issue certs that are missing
 #        pki/dev-ca.sh --rotate   reissue every service cert (the CA stays)
-# PKI_NEW_CA=1 allows replacing the shared CA when secrets/pki/ca.key is missing.
+# PKI_NEW_CA=1 allows replacing the shared CA when secrets/pki/ca.key is missing, and
+#   (with --rotate) replacing a CA that has no name constraints or expires within 30 days.
+# CA: name-constrained, 825 days. Service certs: 180 days. When the CA nears its end, run
+#   make pki-rotate PKI_NEW_CA=1 (new CA, every cert reissued), then restart services and
+#   re-trust ca.crt. Plain make pki warns about an old CA but does not touch it.
 set -eu
 cd "$(dirname "$0")/.."
 PODMAN=${PODMAN:-podman}
@@ -34,8 +38,30 @@ fi
 
 rotate=0
 [ "${1:-}" = --rotate ] && rotate=1
+
+# Old CAs have no name constraints and last 10 years. Never replace one without consent.
+newca=0
+if [ -s secrets/pki/ca.key ] && [ -s secrets/pki/ca.crt ]; then
+  weak=""
+  openssl x509 -in secrets/pki/ca.crt -noout -text | grep -q 'Name Constraints' || weak="has no name constraints (it can sign a cert for any site)"
+  openssl x509 -in secrets/pki/ca.crt -noout -checkend 2592000 >/dev/null || weak="${weak:+$weak and }expires within 30 days"
+  if [ -n "$weak" ]; then
+    if [ "${PKI_NEW_CA:-}" = 1 ] && [ $rotate = 1 ]; then newca=1
+    elif [ $rotate = 1 ] || ! openssl x509 -in secrets/pki/ca.crt -noout -checkend 0 >/dev/null; then
+      cat >&2 <<MSG
+pki: stopped, nothing changed.
+secrets/pki/ca.crt $weak.
+Replace it on purpose: make pki-rotate PKI_NEW_CA=1
+That makes a new CA and reissues every cert. Then restart services and trust the new ca.crt.
+MSG
+      exit 1
+    else
+      echo "pki: warning: secrets/pki/ca.crt $weak. Run: make pki-rotate PKI_NEW_CA=1" >&2
+    fi
+  fi
+fi
 # A new CA invalidates every cert signed by the old one.
-[ -s secrets/pki/ca.key ] || rotate=1
+[ -s secrets/pki/ca.key ] && [ $newca = 0 ] || rotate=1
 
 has_secret() { $PODMAN secret inspect "$1" >/dev/null 2>&1; }
 
@@ -50,7 +76,7 @@ umask 077
 mkdir -p secrets/pki secrets/host-proxy
 work=$(mktemp -d secrets/tmp.XXXXXX)
 trap 'rm -rf "$work"' EXIT
-cp secrets/pki/ca.key secrets/pki/ca.crt "$work/" 2>/dev/null || true
+[ $newca = 1 ] || cp secrets/pki/ca.key secrets/pki/ca.crt "$work/" 2>/dev/null || true
 
 $PODMAN build -q -t $IMG -f pki/Containerfile pki >/dev/null
 # shellcheck disable=SC2086
@@ -69,4 +95,13 @@ for spec in $todo; do
     cp "$work/ca.crt" secrets/host-proxy/ca.crt
   fi
 done
-echo "pki: done. Trust secrets/pki/ca.crt on softphones and the browser. Restart services after a rotation."
+cat <<MSG
+pki: done. Restart services after a rotation.
+secrets/pki/ca.crt can sign only these names: localhost, call-analytics.localhost,
+host.containers.internal, the service names (kamailio, freeswitch, tap-receiver,
+insights-worker, api, ui, rec-controller, scenario-runner, host-proxy), and IPs in
+127/8, 10/8, 172.16/12, 192.168/16. It cannot sign any other site. It lasts 825 days
+and the certs 180 days; rotate before then with: make pki-rotate PKI_NEW_CA=1
+Trust it only on softphones and in a separate browser profile you use for this project.
+Keep secrets/pki/ca.key private: anyone holding it can sign certs for those names.
+MSG
