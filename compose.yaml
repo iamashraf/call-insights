@@ -186,6 +186,7 @@ services:
       <<: *py-env
       HF_HOME: /cache/hf
       MODELSCOPE_CACHE: /cache/modelscope
+      JUDGE_MODEL: ${JUDGE_MODEL:-}
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_insights-worker, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}

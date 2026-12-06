@@ -5,6 +5,7 @@ import ssl
 import threading
 import tracemalloc
 import wave
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +108,7 @@ REPLIES: dict[str, dict[str, Any]] = {
         "next_step_given": {"answer": "yes", "quotes": _q("t2", "refunding now")},
         "empathy_shown": {"answer": "not_applicable", "quotes": []},
     },
+    "JudgeReply": {"verdicts": [{"target": "outcome", "verdict": "disagree", "why": "not refunded"}]},
 }
 
 
@@ -117,6 +119,8 @@ class Fakes:
         self.prompts: list[list[dict[str, str]]] = []
         self.chat_calls: list[str] = []  # schema titles, in call order
         self.replies: dict[str, list[str]] = {}  # queued raw replies per schema title, before the defaults
+        self.models: list[tuple[str | None, int | None]] = []  # (model, keep_alive) per chat call
+        self.on_judge: Callable[[], Awaitable[None]] | None = None  # runs as the judge request starts
         self.scores = [0.0, -0.8, 0.0, -0.2, 0.7]
         self.caller = [
             Segment(start=2, end=4, text="I was charged twice."),
@@ -136,10 +140,16 @@ class Fakes:
                 first = np.frombuffer(w.readframes(1), np.int16)[0]
             return self.caller if first > 0 else self.agent
 
-        async def chat(messages: list[dict[str, str]], schema: type[BaseModel]) -> clients.ChatReply:
+        async def chat(
+            messages: list[dict[str, str]], schema: type[BaseModel], model: str | None = None,
+            keep_alive: int | None = None,
+        ) -> clients.ChatReply:  # fmt: skip
             title = schema.model_json_schema()["title"]
             self.prompts.append(messages)
             self.chat_calls.append(title)
+            self.models.append((model, keep_alive))
+            if self.on_judge and title == "JudgeReply":
+                await self.on_judge()
             if self.replies.get(title):
                 content = self.replies[title].pop(0)
             elif title == "SentimentReply":
@@ -155,6 +165,7 @@ class Fakes:
         monkeypatch.setattr(tone, "classify", lambda pcm: ("angry", 0.9))
         monkeypatch.setattr(tone, "_model", lambda: None)
         monkeypatch.setenv("OLLAMA_MODEL", "test-llm")
+        monkeypatch.delenv("JUDGE_MODEL", raising=False)
         monkeypatch.delenv("PII_REDACTION", raising=False)
         # Default: the whole channel is one utterance starting at 0.
         monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(0.0, pcm)])
@@ -1246,3 +1257,164 @@ def test_rejected_result_is_not_resent_until_restart(
         asyncio.run(w.process(UUID))
     assert api.fail == 99 and not w._pending
     assert w.storage.path(f"{PREFIX}/.job").exists()
+
+
+JUDGE = "gpt-oss:20b"
+
+
+def _insights(w: Worker) -> dict[str, Any]:
+    return json.loads(w.storage.get(f"{PREFIX}/insights.json"))  # type: ignore[no-any-return]
+
+
+def _judge_sees_the_published_analysis(fakes: Fakes, w: Worker, api: Api) -> list[bool]:
+    """From inside the judge request: the analysis is already stored, unjudged, and published."""
+    seen: list[bool] = []
+
+    async def check() -> None:
+        seen.append("judge" not in _insights(w) and _sent(api)[-2:] == ["PUT", "insights_ready"])
+
+    fakes.on_judge = check
+    return seen
+
+
+@pytest.mark.parametrize("value", [None, "", "  "])
+def test_judge_off_publishes_once(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("JUDGE_MODEL", value)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    assert _sent(api) == ["PUT", "insights_ready"]
+    assert "JudgeReply" not in fakes.chat_calls and "judge" not in _insights(w)
+    assert all(r.step != "judge" for r in _trace(w).records)
+
+
+def test_judge_on_publishes_analysis_before_judging(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JUDGE_MODEL", JUDGE)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    seen = _judge_sees_the_published_analysis(fakes, w, api)
+    for _ in range(2):  # a rerun of a judged call first replaces its verdicts with none
+        asyncio.run(w.process(UUID))
+    assert seen == [True, True]
+    assert _sent(api) == ["PUT", "insights_ready", "PUT", "insights_ready"] * 2
+    first, second = api.requests[0][2], api.requests[2][2]
+    assert first["needs_review"] == ["tone_words_disagree"]
+    assert second["needs_review"] == ["tone_words_disagree", "judge_disagrees"]
+    assert {k: v for k, v in first.items() if k != "needs_review"} == {
+        k: v for k, v in second.items() if k != "needs_review"
+    }
+    judged = _insights(w)["judge"]
+    assert judged == {
+        "model": JUDGE, "status": "ok",
+        "verdicts": [{"target": "outcome", "verdict": "disagree", "why": "not refunded"}],
+    }  # fmt: skip
+    assert fakes.models[-1] == (JUDGE, 0) and fakes.models[0] == (None, None)
+    records = _trace(w).records
+    assert (records[-1].step, records[-1].model) == ("judge", JUDGE)
+    assert sum(r.step == "judge" for r in records) == 1
+    assert not w.storage.path(f"{PREFIX}/.job").exists()
+
+
+def test_judge_failure_keeps_call_ready(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JUDGE_MODEL", JUDGE)
+    fakes.replies["JudgeReply"] = ["not json", "not json"]
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    assert _sent(api) == ["PUT", "insights_ready", "PUT", "insights_ready"]
+    assert api.requests[2][2] == api.requests[0][2]
+    assert _insights(w)["judge"] == {"model": JUDGE, "status": "failed", "verdicts": []}
+    assert not w.storage.path(f"{PREFIX}/.job").exists()
+
+
+@pytest.mark.parametrize("how", ["stop", "crash"])
+def test_cancel_during_judge_leaves_no_job_marker(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    monkeypatch.setenv("JUDGE_MODEL", JUDGE)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+
+    async def judging() -> None:
+        if how == "crash":
+            raise Died
+        await asyncio.sleep(10)
+
+    fakes.on_judge = judging
+
+    async def stop() -> None:
+        job = asyncio.create_task(w.process(UUID))
+        await asyncio.sleep(0.3)
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+
+    for _ in range(3):  # never counted as a crash, so never given up on
+        if how == "crash":
+            with pytest.raises(Died):
+                asyncio.run(w.process(UUID))
+        else:
+            asyncio.run(stop())
+        assert not w.storage.path(f"{PREFIX}/.job").exists()
+    assert "insights_failed" not in _sent(api)
+    prompts = len(fakes.prompts)
+    later = Api()
+    assert _restart(tmp_path, later)[1] == [] and later.requests == [] and len(fakes.prompts) == prompts
+    assert "judge" not in _insights(w)
+
+
+def test_failed_rewrite_after_judging_keeps_the_first_analysis(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JUDGE_MODEL", JUDGE)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    real = w.storage.put
+
+    async def disk_full() -> None:
+        def put(key: str, data: bytes) -> None:
+            if key.endswith("/insights.json"):
+                raise OSError("disk full")
+            real(key, data)
+
+        monkeypatch.setattr(w.storage, "put", put)
+
+    fakes.on_judge = disk_full
+    asyncio.run(w.process(UUID))
+    assert "JudgeReply" in fakes.chat_calls and _sent(api) == ["PUT", "insights_ready"]
+    assert "judge" not in _insights(w)
+    assert all(r.step != "judge" for r in _trace(w).records)  # the first trace is put back
+    assert not w.storage.path(f"{PREFIX}/.job").exists()
+
+
+def test_failed_republish_after_judging_is_sent_again(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JUDGE_MODEL", JUDGE)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+
+    async def api_down() -> None:
+        api.fail = 100
+
+    fakes.on_judge = api_down
+    asyncio.run(w.process(UUID))  # does not raise: the call was already published
+    assert _sent(api) == ["PUT", "insights_ready"] and w._pending == {UUID: PREFIX}
+    prompts = len(fakes.prompts)
+    later = Api()
+    _restart(tmp_path, later)
+    assert _sent(later) == ["PUT", "insights_ready"] and len(fakes.prompts) == prompts
+    assert "judge_disagrees" in later.requests[0][2]["needs_review"]

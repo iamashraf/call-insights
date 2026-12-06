@@ -76,16 +76,24 @@ async def transcribe(wav_bytes: bytes, *, redacted: bool = True) -> list[Segment
     return segments
 
 
-async def chat(messages: list[dict[str, str]], schema: type[BaseModel]) -> ChatReply:
-    """One Ollama /api/chat call with `schema` as the output format. `content` is not validated."""
+async def chat(
+    messages: list[dict[str, str]], schema: type[BaseModel], model: str | None = None,
+    keep_alive: int | None = None,
+) -> ChatReply:  # fmt: skip
+    """One Ollama /api/chat call with `schema` as the output format. `content` is not validated.
+
+    `model` defaults to OLLAMA_MODEL; `keep_alive=0` unloads the model after the reply.
+    """
     url = _url("OLLAMA_URL", f"{_HOST}/ollama", "/api/chat")
     body: dict[str, Any] = {
-        "model": os.environ["OLLAMA_MODEL"],
+        "model": model or os.environ["OLLAMA_MODEL"],
         "messages": messages,
         "format": schema.model_json_schema(),
         "stream": False,
         "options": {"temperature": 0, "num_ctx": NUM_CTX},
     }
+    if keep_alive is not None:
+        body["keep_alive"] = keep_alive
     async with _http() as http:
         resp = await http.post(url, json=body)
         resp.raise_for_status()

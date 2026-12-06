@@ -16,7 +16,7 @@ from insights.schemas import CallUuid, Event, Findings, Insights, Metadata
 from insights.storage import UUID_RE, Storage
 from pydantic import BaseModel, ConfigDict
 
-from insights_worker import audio, pipeline, quality
+from insights_worker import audio, judge, pipeline, quality
 from insights_worker.trace import TraceLog
 
 log = logging.getLogger(__name__)
@@ -231,6 +231,24 @@ class Worker:
                 self._pending[uuid] = prefix
             raise
         log.info("insights ready in %d ms", result.processing_ms, extra={"call_uuid": uuid})
+        if (model := os.environ.get("JUDGE_MODEL", "").strip()) and result.turns:
+            await self._judge(uuid, prefix, trace, result, model)
+
+    async def _judge(self, uuid: str, prefix: str, trace: TraceLog, result: Insights, model: str) -> None:
+        """Runs after the first publish, with no marker: a stop or crash leaves the call ready, unjudged."""
+        verdicts = await judge.judge(result, model, trace)
+        try:
+            judged = judge.apply(result, verdicts)
+            body = judged.model_dump_json(indent=2).encode()
+            publish = _publish_body(judged, prefix)
+            # This run's first trace is the one put back if insights.json cannot be rewritten.
+            await self._write_results(prefix, trace, body)
+            await self._mark(prefix, "publish")
+            await self._publish(uuid, prefix, publish)
+        except Exception as exc:  # the published analysis stands
+            log.warning("judged result not published: %s", type(exc).__name__, extra={"call_uuid": uuid})
+            if _retryable(exc):
+                self._pending[uuid] = prefix
 
     async def _publish(self, uuid: str, prefix: str, body: dict[str, Any]) -> None:
         await self._send("PUT", f"/internal/calls/{uuid}", body)

@@ -94,6 +94,19 @@ def test_chat_returns_the_raw_reply_and_token_counts(monkeypatch: pytest.MonkeyP
     assert bodies[0]["messages"] == messages and bodies[0]["format"] == Out.model_json_schema()
     assert bodies[0]["options"] == {"temperature": 0, "num_ctx": clients.NUM_CTX}
     assert clients.NUM_CTX == 8192
+    assert "keep_alive" not in bodies[0]
+
+
+def test_chat_can_name_another_model_and_unload_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json={"message": {"content": "{}"}})
+
+    _mock(monkeypatch, handler)
+    asyncio.run(clients.chat([], Out, model="judge", keep_alive=0))
+    assert bodies[0]["model"] == "judge" and bodies[0]["keep_alive"] == 0
 
 
 def test_chat_counts_are_none_when_ollama_omits_them(monkeypatch: pytest.MonkeyPatch) -> None:
