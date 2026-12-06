@@ -25,19 +25,22 @@ Each mTLS server enforces the allowed client names, not only the CA. The Python 
 Run commands: `python -m api`, `python -m insights_worker`, `python -m rec_controller`, `python -m tap_receiver`, `python -m scenario_runner serve`. Images need the model extras: `tap_receiver[models]`, `insights_worker[models]`, `scenario_runner[piper]`.
 
 ## Networks
-podman forwards `host.containers.internal` to the Mac's loopback, so a route out reaches every port bound to 127.0.0.1 there. Only host-relay keeps that route.
+podman forwards `host.containers.internal` to the Mac's loopback, so a route out reaches every port bound to 127.0.0.1 there. Only host-relay and the one-shot model-fetch keep a route out.
 
 | Network | Route out | Members |
 | --- | --- | --- |
-| `internal` | none (`internal: true`) | kamailio, freeswitch-net (as `freeswitch`, 172.31.250.10), rec-controller, tap-receiver, insights-worker, api, scenario-runner, ui, sipp (test) |
+| `internal` | none (`internal: true`); subnet 172.31.250.0/24, dynamic addresses from 172.31.250.128/25 only, so the static .5 (kamailio) and .10 (freeswitch-net) stay free | kamailio, freeswitch-net (as `freeswitch`, 172.31.250.10), rec-controller, tap-receiver, insights-worker, api, scenario-runner, ui, sipp (test) |
 | `models` | none (`internal: true`) | tap-receiver, insights-worker, host-relay (as `host-proxy`) |
 | `edge` | yes | freeswitch-net only |
 | `hostlink` | yes | host-relay only |
+| `modelfetch` | yes | model-fetch only |
 
 - freeswitch-net runs only `sleep`. It owns the namespace, the RTP ports and the `kamailio` host entry. freeswitch, freeswitch-egress, esl-filter, esl-proxy and esl-proxy-runner join it (`network_mode: service:freeswitch-net`), so it outlives their restarts.
 - freeswitch-egress (one-shot, CAP_NET_ADMIN only) adds nft table `inet egress` there: established and related traffic passes, DNS to the `resolv.conf` name servers passes, and new connections to 192.168.127.0/24, 169.254.0.0/16 and the resolved `host.containers.internal` are rejected. Then it writes `readlink /proc/self/ns/net` to `/run/egress/ready` (volume `freeswitch-egress`, read-only in freeswitch).
 - The freeswitch entrypoint waits up to `EGRESS_WAIT` seconds for that file to hold its own namespace id, else exits. A missing rule keeps freeswitch down; it never runs without it.
 - host-relay is nginx stream with no shell: listen 9443, `proxy_pass host.containers.internal:9443`, idle timeout 15 minutes. `scripts/check-loopback-isolation.sh` (`make check-loopback`) checks all of this on a running stack.
+- model-fetch (tap-receiver image, `python -m insights.tone`, no ports, caps or secrets, read-only root, only `model-cache` mounted) runs `insights.tone.fetch()` and exits. If `$MODELSCOPE_CACHE/.emotion2vec_plus_base.path` names a snapshot whose files match the sha256 values in `tone.FILES`, it exits 0 without the network. Otherwise it downloads the pinned revision, checks it, and only then records the path. A mismatch exits non-zero and records nothing.
+- tap-receiver and insights-worker start after model-fetch has stopped (`service_completed_successfully`). They load the recorded snapshot offline and check the same hashes; they never call the downloader. Without a checked snapshot `warm()` fails and they run with tone `unknown`.
 
 ## Secrets (files in /run/secrets) and env
 Secrets: `audio_tap_token`, `esl_password` (each ESL client gets its own; FreeSWITCH holds both as `esl_password_<client>`), `ui_password`, `session_key`, `sip_password_<user>`. mod_audio_tap reads `audio_tap_token` from its file; no FreeSWITCH variable holds it.
@@ -53,7 +56,7 @@ Other env the code reads:
 | `SCENARIOS_BUILD_DIR` (rendered audio) | scenario-runner | `$SCENARIOS_DIR/build` |
 | `PLAYBACK_DIR` (build dir as FreeSWITCH sees it) | scenario-runner | `/scenarios` |
 | `PIPER_VOICES_DIR` | scenario-runner | `/voices` |
-| `MODELSCOPE_CACHE` (writable volume for the tone model) | modelscope library | library default |
+| `MODELSCOPE_CACHE` (tone model cache on volume `model-cache`; holds `.emotion2vec_plus_base.path`) | model-fetch, `insights.tone` | `~/.cache/modelscope` |
 | `JUDGE_MODEL` (local Ollama model that reviews the analysis) | insights-worker | empty: judge off |
 | `EGRESS_READY` (egress marker file), `EGRESS_WAIT` (seconds to wait for it) | freeswitch entrypoint, freeswitch-egress | `/run/egress/ready`, `60` |
 
@@ -87,7 +90,7 @@ Package `insights` (`services/insights`, shared by the Python services) exports:
 - `insights.schemas`: pydantic `Metadata`, `TapStats`, `Insights`, `Findings`, `Trace`, `Turn`, `Event`, `Scenario`, `AudioQuality`, `LegRtp`.
 - `insights.analysis`: `SENTIMENT_DEFINITION`, `REASON_CATEGORIES`, `SCORECARD`.
 - `insights.redact.redact(text)->str`; `insights.logging.setup(service)` (JSON lines); `insights.tls.server_context(...)`, `client_context(...)`, `peer_name(peercert)`, `peer_allowed(peercert, names)`, `allowlist_protocol(names)`.
-- `insights.clients`: async `transcribe(wav_bytes)`, `chat(messages, schema, model=None, keep_alive=None, num_predict=None)` (default model `OLLAMA_MODEL`; raises `CloudModelError` before any request for a name ending `:cloud` or `-cloud`, any case), `chat_json(messages, schema)`; `insights.tone`: `await warm()` once at start, then `await classify_async(pcm16k)->(label, conf)` (`classify` is the blocking form); `insights.vad.Segmenter(feed(pcm16k)->list[(start_s, pcm)])`.
+- `insights.clients`: async `transcribe(wav_bytes)`, `chat(messages, schema, model=None, keep_alive=None, num_predict=None)` (default model `OLLAMA_MODEL`; raises `CloudModelError` before any request for a name ending `:cloud` or `-cloud`, any case), `chat_json(messages, schema)`; `insights.tone`: `fetch()` (model-fetch only, may download), `await warm()` once at start (offline), then `await classify_async(pcm16k)->(label, conf)` (`classify` is the blocking form); `insights.vad.Segmenter(feed(pcm16k)->list[(start_s, pcm)])`.
 
 ## JSON
 metadata.json: `{call_uuid, sip_call_id, source:"softphone"|"scenario:<id>", caller, callee, started_at, ended_at, duration_s, tap:{status:"ok"|"partial"|"missing", frames_dropped, reconnects}, files:{baseline:{name,sha256}, tap:{name,sha256}|null}}`
