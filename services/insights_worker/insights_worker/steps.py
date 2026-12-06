@@ -107,7 +107,7 @@ async def run_step[T: BaseModel](
         try:
             if not too_long:
                 reply = await clients.chat(prompt, schema)
-        except (clients.LLMOutputError, httpx.HTTPError) as e:
+        except (clients.LLMOutputError, clients.CloudModelError, httpx.HTTPError) as e:
             error = failure = type(e).__name__
         if too_long or (reply and (
             (reply.prompt_tokens or 0) >= clients.NUM_CTX - room

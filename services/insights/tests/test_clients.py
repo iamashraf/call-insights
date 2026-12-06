@@ -144,3 +144,53 @@ def test_transcribe_rejects_times_that_are_not_finite(monkeypatch: pytest.Monkey
     _mock(monkeypatch, lambda r: httpx.Response(200, content=body.encode()))
     with pytest.raises(ValueError):
         asyncio.run(clients.transcribe(b"RIFF"))
+
+
+@pytest.mark.parametrize("name", ["gpt-oss:120b-cloud", "X:CLOUD", "llama3.1:8b-cloud"])
+def test_chat_refuses_cloud_models_before_any_request(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    calls: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(200, json={"message": {"content": "{}"}})
+
+    _mock(monkeypatch, handler)
+    with pytest.raises(clients.CloudModelError):  # the judge's model
+        asyncio.run(clients.chat([], Out, model=name))
+    monkeypatch.setenv("OLLAMA_MODEL", name)
+    with pytest.raises(clients.CloudModelError):  # OLLAMA_MODEL, not retried or hidden by chat_json
+        asyncio.run(clients.chat_json([], Out))
+    assert calls == []
+
+
+@pytest.mark.parametrize("name", ["llama3.1:8b", "cloudy:1b", "mycloud", ""])
+def test_chat_allows_local_model_names(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    bodies = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json={"message": {"content": "{}"}})
+
+    _mock(monkeypatch, handler)
+    monkeypatch.setenv("OLLAMA_MODEL", name)
+    asyncio.run(clients.chat([], Out))
+    assert bodies[0]["model"] == name
+
+
+def test_chat_unset_model_still_fails_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock(monkeypatch, lambda r: httpx.Response(200, json={"message": {"content": "{}"}}))
+    monkeypatch.delenv("OLLAMA_MODEL")
+    with pytest.raises(KeyError):
+        asyncio.run(clients.chat([], Out))
+
+
+def test_chat_can_cap_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json={"message": {"content": "{}"}})
+
+    _mock(monkeypatch, handler)
+    asyncio.run(clients.chat([], Out, num_predict=300))
+    assert bodies[0]["options"] == {"temperature": 0, "num_ctx": clients.NUM_CTX, "num_predict": 300}

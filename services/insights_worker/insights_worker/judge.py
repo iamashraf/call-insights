@@ -121,7 +121,8 @@ async def _ask(messages: list[dict[str, str]], room: int, model: str, log: Trace
         too_long = sum(len(m["content"]) for m in prompt) // _CHARS_PER_TOKEN >= clients.NUM_CTX - room
         try:
             if not too_long:
-                reply = await clients.chat(prompt, JudgeReply, model=model, keep_alive=0)
+                # num_predict: a runaway reply must not hold the single queue until the timeout.
+                reply = await clients.chat(prompt, JudgeReply, model=model, keep_alive=0, num_predict=room)
         except Exception as e:  # noqa: BLE001 - the judge must never fail the call
             error = failure = type(e).__name__
         if too_long or (
@@ -129,6 +130,7 @@ async def _ask(messages: list[dict[str, str]], room: int, model: str, log: Trace
             and (
                 (reply.prompt_tokens or 0) >= clients.NUM_CTX - room
                 or (reply.prompt_tokens or 0) + (reply.reply_tokens or 0) >= clients.NUM_CTX  # reply was cut
+                or (reply.reply_tokens or 0) >= room  # cut by num_predict
             )
         ):
             too_long = True

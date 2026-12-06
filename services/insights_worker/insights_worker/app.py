@@ -235,19 +235,24 @@ class Worker:
             await self._judge(uuid, prefix, trace, result, model)
 
     async def _judge(self, uuid: str, prefix: str, trace: TraceLog, result: Insights, model: str) -> None:
-        """Runs after the first publish, with no marker: a stop or crash leaves the call ready, unjudged."""
+        """Runs after the first publish. A stop or crash while judging leaves the call ready, unjudged."""
         verdicts = await judge.judge(result, model, trace)
+        written = False
         try:
             judged = judge.apply(result, verdicts)
             body = judged.model_dump_json(indent=2).encode()
             publish = _publish_body(judged, prefix)
+            # Before the rewrite: a death after it must still send it. Before it, resending is harmless.
+            await self._mark(prefix, "publish")
             # This run's first trace is the one put back if insights.json cannot be rewritten.
             await self._write_results(prefix, trace, body)
-            await self._mark(prefix, "publish")
+            written = True
             await self._publish(uuid, prefix, publish)
         except Exception as exc:  # the published analysis stands
             log.warning("judged result not published: %s", type(exc).__name__, extra={"call_uuid": uuid})
-            if _retryable(exc):
+            if not written:  # the api already has what is on disk
+                await self._mark(prefix, None)
+            elif _retryable(exc):
                 self._pending[uuid] = prefix
 
     async def _publish(self, uuid: str, prefix: str, body: dict[str, Any]) -> None:

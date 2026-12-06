@@ -1,6 +1,7 @@
 """Clients for whisper-server and Ollama, reached through the host TLS proxy with mTLS."""
 
 import os
+import re
 from typing import Any
 
 import httpx
@@ -11,6 +12,7 @@ from insights.redact import redact
 
 NUM_CTX = 8192
 _HOST = "https://host.containers.internal:9443"
+_CLOUD = re.compile(r"(?i)[:-]cloud$")  # Ollama names models it runs off the host like this
 _RETRY = "The previous reply did not match the schema. Reply again with only JSON that matches it."
 
 
@@ -42,6 +44,10 @@ class ChatReply(BaseModel):
 
 class LLMOutputError(Exception):
     """The model's reply was unusable. Carries no model output."""
+
+
+class CloudModelError(Exception):
+    """The model name is an Ollama cloud model, which would send the transcript off the host."""
 
 
 def _http() -> httpx.AsyncClient:
@@ -78,15 +84,19 @@ async def transcribe(wav_bytes: bytes, *, redacted: bool = True) -> list[Segment
 
 async def chat(
     messages: list[dict[str, str]], schema: type[BaseModel], model: str | None = None,
-    keep_alive: int | None = None,
+    keep_alive: int | None = None, num_predict: int | None = None,
 ) -> ChatReply:  # fmt: skip
     """One Ollama /api/chat call with `schema` as the output format. `content` is not validated.
 
-    `model` defaults to OLLAMA_MODEL; `keep_alive=0` unloads the model after the reply.
+    `model` defaults to OLLAMA_MODEL; `keep_alive=0` unloads the model after the reply; `num_predict`
+    caps the reply tokens. Cloud model names are refused: local models only (checked by name only).
     """
+    name = model or os.environ["OLLAMA_MODEL"]
+    if _CLOUD.search(name):
+        raise CloudModelError("cloud models are refused")
     url = _url("OLLAMA_URL", f"{_HOST}/ollama", "/api/chat")
     body: dict[str, Any] = {
-        "model": model or os.environ["OLLAMA_MODEL"],
+        "model": name,
         "messages": messages,
         "format": schema.model_json_schema(),
         "stream": False,
@@ -94,6 +104,8 @@ async def chat(
     }
     if keep_alive is not None:
         body["keep_alive"] = keep_alive
+    if num_predict is not None:
+        body["options"]["num_predict"] = num_predict
     async with _http() as http:
         resp = await http.post(url, json=body)
         resp.raise_for_status()

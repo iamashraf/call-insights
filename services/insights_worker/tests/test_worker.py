@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import ssl
 import threading
 import tracemalloc
@@ -39,6 +40,7 @@ from insights_worker.trace import TraceLog
 from pydantic import BaseModel
 
 UUID = "0b0f2c9e-6a57-4f1e-9c55-1f0a6f0d9a11"
+REAL_CHAT = clients.chat
 PREFIX = f"2026/12/02/{UUID}"
 
 
@@ -142,7 +144,7 @@ class Fakes:
 
         async def chat(
             messages: list[dict[str, str]], schema: type[BaseModel], model: str | None = None,
-            keep_alive: int | None = None,
+            keep_alive: int | None = None, num_predict: int | None = None,
         ) -> clients.ChatReply:  # fmt: skip
             title = schema.model_json_schema()["title"]
             self.prompts.append(messages)
@@ -1418,3 +1420,63 @@ def test_failed_republish_after_judging_is_sent_again(
     _restart(tmp_path, later)
     assert _sent(later) == ["PUT", "insights_ready"] and len(fakes.prompts) == prompts
     assert "judge_disagrees" in later.requests[0][2]["needs_review"]
+
+
+@pytest.mark.parametrize("dies", ["before", "after"])
+def test_death_around_the_judged_rewrite_is_sent_at_the_next_start(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, dies: str
+) -> None:
+    monkeypatch.setenv("JUDGE_MODEL", JUDGE)
+    w = _worker(tmp_path, Api())
+    _seed(w)
+    real = w.storage.put
+    writes: list[str] = []
+
+    def put(key: str, data: bytes) -> None:
+        if key.endswith("/insights.json"):
+            writes.append(key)
+            if len(writes) == 2 and dies == "before":
+                raise Died
+        real(key, data)
+        if len(writes) == 2 and dies == "after":
+            raise Died
+
+    with monkeypatch.context() as m:
+        m.setattr(w.storage, "put", put)
+        with pytest.raises(Died):
+            asyncio.run(w.process(UUID))
+    prompts = len(fakes.prompts)
+    later = Api()
+    assert _restart(tmp_path, later)[1] == [] and len(fakes.prompts) == prompts
+    assert _sent(later) == ["PUT", "insights_ready"]
+    judged = "judge_disagrees" in later.requests[0][2]["needs_review"]
+    assert judged == (dies == "after")  # before: the first result again, which the api already has
+
+
+def test_cloud_models_are_refused(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake = clients.chat
+
+    async def chat(messages: list[dict[str, str]], schema: type[BaseModel], **k: Any) -> clients.ChatReply:
+        return await (REAL_CHAT if k.get("model") or "cloud" in os.environ["OLLAMA_MODEL"] else fake)(
+            messages, schema, **k
+        )
+
+    monkeypatch.setattr(clients, "chat", chat)
+    monkeypatch.setattr(clients, "_http", lambda: pytest.fail("no request may be sent"))
+    # a cloud judge: judged "failed", the analysis is untouched
+    monkeypatch.setenv("JUDGE_MODEL", "gpt-oss:120b-cloud")
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+    asyncio.run(w.process(UUID))
+    assert _sent(api) == ["PUT", "insights_ready", "PUT", "insights_ready"]
+    assert api.requests[2][2] == api.requests[0][2]
+    assert _insights(w)["judge"]["status"] == "failed"
+    # a cloud analyzer: the call fails like any other model error, and the log names why
+    caplog.set_level("WARNING")
+    monkeypatch.setenv("OLLAMA_MODEL", "llama3.1:8b-cloud")
+    asyncio.run(w.process(UUID))
+    assert _sent(api)[-1] == "insights_failed" and api.requests[-1][2]["data"] == {"reason": "StepFailed"}
+    assert "CloudModelError" in caplog.text and "charged" not in caplog.text

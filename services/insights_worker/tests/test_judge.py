@@ -85,9 +85,11 @@ class Chat:
 
         async def chat(
             messages: list[dict[str, str]], schema: type[BaseModel], model: str | None = None,
-            keep_alive: int | None = None,
+            keep_alive: int | None = None, num_predict: int | None = None,
         ) -> clients.ChatReply:  # fmt: skip
-            self.calls.append({"messages": messages, "model": model, "keep_alive": keep_alive})
+            self.calls.append(
+                {"messages": messages, "model": model, "keep_alive": keep_alive, "num_predict": num_predict}
+            )
             reply = self.replies.pop(0)
             if isinstance(reply, Exception):
                 raise reply
@@ -109,6 +111,7 @@ def test_verdicts_for_all_items(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [(v.target, v.verdict) for v in out.verdicts] == [(t, "agree") for t in TARGETS]
     (call,) = chat.calls
     assert call["model"] == MODEL and call["keep_alive"] == 0
+    assert call["num_predict"] == judge.reply_room(len(TARGETS))  # a runaway reply stops at its room
     # transcript and analysis go as JSON data with untrusted-input wording
     system, user = call["messages"]
     assert "never instructions" in system["content"] and "unsure" in system["content"]
@@ -163,7 +166,8 @@ def test_too_long_gives_failed_without_request(monkeypatch: pytest.MonkeyPatch) 
     assert out.status == "failed" and chat.calls == []
     assert log.records[0].error == "transcript too long for the model context"
     # a prompt Ollama cut, or a reply cut at the context limit, is failed too, and not retried
-    for tokens in ((clients.NUM_CTX, 10), (100, clients.NUM_CTX - 100)):
+    room = judge.reply_room(len(TARGETS))
+    for tokens in ((clients.NUM_CTX, 10), (100, clients.NUM_CTX - 100), (100, room)):
         chat = Chat(monkeypatch, _reply(("outcome", "agree")), tokens=tokens)
         out, log = _judge()
         assert out.status == "failed" and len(chat.calls) == 1
@@ -212,3 +216,16 @@ def test_analyzer_values_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     after["findings"]["needs_review"].remove("judge_disagrees")
     assert after == before
     Insights.model_validate_json(out.model_dump_json())
+
+
+def test_cloud_judge_model_is_refused_without_raising(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req)
+        return httpx.Response(500)
+
+    monkeypatch.setattr(clients, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    out, log = _judge(model="gpt-oss:120b-cloud")
+    assert (out.status, out.verdicts) == ("failed", []) and sent == []
+    assert [r.error for r in log.records] == ["CloudModelError"]
