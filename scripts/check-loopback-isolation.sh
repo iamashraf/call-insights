@@ -32,7 +32,7 @@ hits() { [ -f "$d/hits" ] && wc -l < "$d/hits" | tr -d ' ' || echo 0; }
 
 # Without a control that reaches the decoy, a blocked probe proves nothing.
 if $PODMAN run --rm --network "${P}_hostlink" --cap-drop ALL --security-opt no-new-privileges \
-     --entrypoint bash "localhost/$P-freeswitch-egress" \
+     --entrypoint bash localhost/call-insights-freeswitch-egress \
      -c "timeout 5 bash -c 'exec 3<>/dev/tcp/host.containers.internal/$port'" 2>/dev/null \
    && sleep 1 && [ "$(hits)" = 1 ]; then
   ok "control: an unfiltered container on hostlink reaches the decoy"

@@ -146,6 +146,13 @@ def test_freeswitch_waits_for_the_egress_block() -> None:
     assert "readlink /proc/self/ns/net" in entry
 
 
+def test_live_check_uses_the_fixed_egress_image_name() -> None:
+    # The image name is set in compose.yaml, not derived from the project, so PROJECT must not change it.
+    script = (ROOT / "scripts/check-loopback-isolation.sh").read_text()
+    assert SERVICES["freeswitch-egress"]["image"] in script
+    assert "localhost/$P-" not in script
+
+
 if __name__ == "__main__":
     for test in [v for k, v in dict(globals()).items() if k.startswith("test_")]:
         test()
