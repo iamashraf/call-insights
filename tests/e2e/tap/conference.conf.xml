@@ -1,0 +1,9 @@
+<configuration name="conference.conf" description="Test only: make e2e-tap CONFERENCE=on">
+  <profiles>
+    <profile name="default">
+      <param name="rate" value="8000"/>
+      <param name="interval" value="20"/>
+      <param name="energy-level" value="0"/>
+    </profile>
+  </profiles>
+</configuration>

@@ -36,7 +36,7 @@ HADOLINT_IGNORE = --ignore DL3008 --ignore DL3018
 
 help:
 	@echo "up down build base module-src pki pki-rotate secrets prompts host-check host-proxy hooks"
-	@echo "test (unit) test-infra e2e (needs secrets) e2e-freeswitch e2e-fake security tls-check check-loopback check"
+	@echo "test (unit) test-infra e2e (needs secrets) e2e-freeswitch e2e-fake e2e-tap security tls-check check-loopback check"
 	@echo "scenario NAME=<id> eval SET=tuning|holdout eval-judge JUDGE_MODEL=<model>"
 
 # --- stack ---
@@ -197,6 +197,14 @@ e2e-fake: prompts module-src
 	$(PODMAN) build -q -t localhost/call-insights-sipp tests/e2e/sipp >/dev/null
 	FAKE="$(COMPOSE) -f compose.yaml -f tests/e2e/fake/compose.fake.yaml --profile fake" RUN="$(RUN)" \
 	  PODMAN="$(PODMAN)" sh tests/e2e/fake/run.sh
+
+# Every mod_audio_tap feature, live, on the running stack (compose project PROJECT, default judgetest).
+# Uses no model: recreates tap-receiver with LIVE_MAX_CALLS=0 and stops insights-worker, then restores both.
+# CONFERENCE=on also recreates freeswitch with a test-only conference.conf.xml for the mute case.
+.PHONY: e2e-tap
+e2e-tap:
+	PODMAN="$(PODMAN)" COMPOSE="$(COMPOSE)" PROJECT="$(or $(PROJECT),judgetest)" CONFERENCE="$(CONFERENCE)" \
+	  sh tests/e2e/tap/run.sh
 
 # podman-compose down can hang; remove the two containers directly.
 e2e-clean:
