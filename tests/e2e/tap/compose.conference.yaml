@@ -1,0 +1,5 @@
+# Test only (make e2e-tap CONFERENCE=on): adds a conference profile so mod_conference can run.
+services:
+  freeswitch:
+    volumes:
+      - ${TAP_DIR:?set by tests/e2e/tap/run.sh}/conference.conf.xml:/etc/freeswitch/autoload_configs/conference.conf.xml:ro,z
