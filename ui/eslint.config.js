@@ -15,7 +15,6 @@ export default tseslint.config(
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
     rules: {
       "@typescript-eslint/restrict-template-expressions": ["error", { allowNumber: true }],
-      // Transcripts and model output are untrusted: they are only ever rendered as text.
       "no-restricted-syntax": [
         "error",
         { selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']", message: "Render untrusted content as text." },
@@ -23,7 +22,6 @@ export default tseslint.config(
     },
   },
   {
-    // Tests index and build patterns from their own fixtures.
     files: ["test/**"],
     rules: {
       "security/detect-object-injection": "off",

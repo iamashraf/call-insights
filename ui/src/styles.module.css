@@ -200,7 +200,7 @@ form.card {
   position: sticky;
   top: 0;
   max-height: 100vh;
-  box-sizing: border-box; /* the card's padding and border count inside 100vh */
+  box-sizing: border-box;
   overflow-y: auto;
 }
 .pane audio {
@@ -221,7 +221,6 @@ form.card {
   padding: 0;
   list-style: none;
 }
-/* Evidence kinds differ by words and border style, not by colour alone. */
 .finding {
   display: block;
   width: 100%;
@@ -234,7 +233,6 @@ form.card {
   border-radius: 4px;
   cursor: pointer;
 }
-/* Pressed differs from focus: a thick frame and bold text, as the dashboard's pressed buttons. */
 .finding[aria-pressed="true"] {
   border-top: 2px solid #1a1a1a;
   border-right: 2px solid #1a1a1a;

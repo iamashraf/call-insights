@@ -36,7 +36,6 @@ const findings = (over: object = {}) => ({
     ],
     value: "unresolved",
   },
-  // Unsupported, but naming a turn: the words are not in it.
   next_steps: [{ evidence: "unsupported", quotes: [{ turn: 1, words: "we will call back" }], text: "Call back tomorrow" }],
   key_moments: [{ evidence: "quoted", quotes: [{ turn: 1, words: "look" }], t: 5, type: "frustration", note: "Voice raised" }],
   scorecard: [
@@ -110,7 +109,6 @@ let scrolled: Element[];
 beforeEach(() => {
   play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
   scrolled = [];
-  // jsdom has no layout, so no scrollIntoView.
   Element.prototype.scrollIntoView = function (this: Element) {
     scrolled.push(this);
   };
@@ -134,12 +132,10 @@ describe("call report", () => {
       "Attempt 2",
     ]);
     expect(within(how).getByText(/quote check failed/)).toBeTruthy();
-    // Quote checks name the turn as the transcript does, not by the model's id.
     expect(within(how).getByText(/Quote check, a turn not in this transcript: “Not today” not found \(no turn has this id\)/)).toBeTruthy();
     expect(within(how).getByText(/Quote check, Agent at 0:20: “Not today” found in that turn/)).toBeTruthy();
     expect(how.textContent).not.toMatch(/\bt[37]\b/);
     expect(within(how).getAllByText(/812 prompt tokens/).length).toBe(2);
-    // Prompts and replies are untrusted: text only.
     expect(within(how).getAllByText(/<img src=x onerror=alert\(3\)>/).length).toBe(2);
     expect(document.querySelector("main script, main img")).toBeNull();
 
@@ -165,7 +161,6 @@ describe("call report", () => {
     expect(await evidence(/^Next step:/)).toMatch(/No supporting line found/);
     expect(await evidence(/^Identity checked/)).toMatch(/Step failed/);
     expect(await evidence(/^Empathy shown/)).toMatch(/Not applicable/);
-    // A class per kind, so the look (border and marker, not only colour) differs.
     const kinds = new Set(
       [/^Outcome/, /^Next step:/, /^Identity checked/].map((n) => screen.getByRole("button", { name: n }).className),
     );
@@ -186,7 +181,6 @@ describe("call report", () => {
   });
 
   it("says quoted from the call, never verified", async () => {
-    // Unchecked FreeSWITCH flaw counts: the quality panel must not call them "unverified" either.
     const leg = { stats: { in_flaw_total: 7, in_mos: 4.5 }, answered_s: 65, flaws_verified: false };
     const quality = { network: { caller: leg, agent: null }, audio: null };
     fakeApi({ ...SESSION, [ONE]: { ...report(), quality }, [TRACE]: TRACED });

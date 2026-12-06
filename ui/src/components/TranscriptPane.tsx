@@ -1,5 +1,3 @@
-// The finished call's transcript and player. Turns of the selected finding carry aria-current and a
-// marker in words, not only a colour: "Quoted line" only when the quote checked out.
 import { type RefObject, useState } from "react";
 import { api, type Insights } from "../api";
 import { clock } from "../format";
@@ -11,7 +9,7 @@ type Props = {
   uuid: string;
   turns: Insights["turns"];
   highlighted: Set<number>;
-  quoted: boolean; // false: the model named these turns but its words are not in them
+  quoted: boolean;
   audioRef: RefObject<HTMLAudioElement | null>;
 };
 

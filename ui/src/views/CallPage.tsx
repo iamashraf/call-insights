@@ -15,7 +15,6 @@ function Call({ uuid, live }: { uuid: string; live: boolean }) {
   const [trace, setTrace] = useState<TraceResponse | "error" | null>(null);
   const traceRequest = useRef(0);
   const navigate = useNavigate();
-  // Set when the page moved here by itself, so that load does not count as the user's.
   const arrived = (useLocation().state as { auto?: boolean } | null)?.auto === true;
 
   const load = useCallback((auto: boolean) => {
@@ -23,9 +22,7 @@ function Call({ uuid, live }: { uuid: string; live: boolean }) {
       (fetched) => {
         setError("");
         setDetail((current) => merge(current, fetched));
-        // Any finished call may have a trace or a failed one, also when analysed before findings existed.
         if (fetched.call.status === "ready" || fetched.call.status === "failed") {
-          // Only the latest request counts: an older answer may arrive after it.
           const request = ++traceRequest.current;
           api.trace(uuid, auto).then(
             (answer) => { if (request === traceRequest.current) setTrace(answer); },
@@ -34,7 +31,6 @@ function Call({ uuid, live }: { uuid: string; live: boolean }) {
         }
       },
       (reason: unknown) => {
-        // A call that was just started is not known yet; its events fill the page.
         if (live && reason instanceof ApiError && reason.status === 404) return;
         setError("Could not load this call.");
       },
@@ -55,11 +51,9 @@ function Call({ uuid, live }: { uuid: string; live: boolean }) {
 
   const status = detail?.call.status;
   useEffect(() => {
-    // Final results are in: switch to the detail view.
     if (live && (status === "ready" || status === "failed")) void navigate(`/calls/${uuid}`, { replace: true, state: { auto: true } });
   }, [live, status, uuid, navigate]);
 
-  // Without results the trace matters only when it explains a failure.
   const failedTrace = trace === "error" ? (status === "failed" ? trace : null) : (trace?.failed_trace ?? null);
   const title = status === "in_progress" ? "Call in progress" : "Call detail";
   useTitle(title);
@@ -83,7 +77,6 @@ function Call({ uuid, live }: { uuid: string; live: boolean }) {
 
 export default function CallPage({ live = false }: { live?: boolean }) {
   const { uuid = "" } = useParams();
-  // The id goes into request paths, so nothing but a uuid gets through.
   if (!UUID.test(uuid)) return <NotFound />;
   return <Call key={`${uuid}-${String(live)}`} uuid={uuid} live={live} />;
 }

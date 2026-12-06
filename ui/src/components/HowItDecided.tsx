@@ -1,4 +1,3 @@
-// One step's trace records. Prompts and replies are untrusted model input and output: text only.
 import type { Insights, Trace, TraceRecord } from "../api";
 import { clock, label } from "../format";
 import styles from "../styles.module.css";
@@ -8,9 +7,8 @@ const tokens = (r: TraceRecord) =>
     ? "tokens not reported"
     : `${String(r.prompt_tokens ?? "?")} prompt tokens, ${String(r.reply_tokens ?? "?")} reply tokens`;
 
-const TURN_ID = /^t(0|[1-9][0-9]{0,5})$/; // as insights_worker/quotes.py writes them
+const TURN_ID = /^t(0|[1-9][0-9]{0,5})$/;
 
-/** The turn a quote check names, as the transcript shows it; never the model's id. */
 function turnName(id: string, turns: Insights["turns"] | null): string {
   if (turns === null) return "a turn of that run's transcript";
   const match = TURN_ID.exec(id);
@@ -19,7 +17,6 @@ function turnName(id: string, turns: Insights["turns"] | null): string {
   return `${turn.speaker === "caller" ? "Caller" : "Agent"} at ${clock(turn.t)}`;
 }
 
-// turns: the transcript the records quote; null for a failed analysis, whose transcript is not shown.
 type Props = { records: TraceRecord[]; turns: Insights["turns"] | null };
 export default function HowItDecided({ records, turns }: Props) {
   if (records.length === 0) return <p>No trace records for this step.</p>;
