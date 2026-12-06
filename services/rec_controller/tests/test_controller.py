@@ -221,6 +221,7 @@ def test_finished_call_in_any_event_order(tmp_path: Path, order: tuple[str, ...]
         (lambda w: None, "missing"),
         (lambda w: w.tap(missing=3), "partial"),
         (lambda w: w.tap(complete=False), "partial"),
+        (lambda w: w.tap(missing=5, complete=False), "partial"),  # tail lost at stop
     ],
 )
 def test_job_runs_whatever_happened_to_the_tap(
@@ -237,6 +238,31 @@ def test_job_runs_whatever_happened_to_the_tap(
         assert w.jobs == [UUID]
 
     run(tmp_path, scenario)
+
+
+def test_max_taps_refusal_still_runs_the_job(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """mod_audio_tap refuses the start with -ERR: no connection, so no tap reaches the receiver."""
+
+    async def scenario(w: World) -> None:
+        w.record()
+        await w.controller.handle(event("CHANNEL_ANSWER"))
+        await w.controller.handle(
+            {
+                "Event-Name": "BACKGROUND_JOB",
+                "Job-Command": "audio_tap",
+                "Job-Command-Arg": f"{UUID} start wss://tap-receiver:9300/tap {{}}",
+                "_body": "-ERR max-taps reached\n",  # mod_audio_tap.c:765
+            }
+        )
+        await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE"))
+        await w.controller.drain()
+        assert w.metadata()["tap"] == {"status": "missing", "frames_dropped": 0, "reconnects": 0}
+        assert w.metadata()["files"]["tap"] is None
+        assert w.jobs == [UUID]
+
+    caplog.set_level("INFO")
+    run(tmp_path, scenario)
+    assert "audio_tap start failed" in caplog.text
 
 
 def test_waits_for_late_tap_stats(tmp_path: Path) -> None:

@@ -354,7 +354,7 @@ def test_pause_events_and_unknown_messages(storage: LocalStorage) -> None:
             await ws.send('{"type":"event","event":"pause","ts_ms":20}')
             await ws.send('{"type":"later","x":1}')
             await ws.send('{"type":"event","event":"resume","ts_ms":1020}')
-            await ws.send(frame(1, ts=1020))
+            await ws.send(frame(1, ts=1020, flags=1))  # the first frame after a resume has the gap flag
             await ws.send('{"type":"stop","reason":"hangup"}')
             await until(lambda: done(storage))
         assert stats(storage)["frames_missing"] == 0
@@ -565,3 +565,141 @@ def test_stop_reason_is_not_consulted_only_the_counts(storage: LocalStorage, rea
         assert stats(storage)["complete"] is True
 
     run(storage, scenario)
+
+
+def test_gap_flag_frames_are_accepted(storage: LocalStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+            await ws.send(frame(5, flags=1))  # after an overrun
+        async with dial() as ws:
+            await ws.send(start_msg(resumed=True, last_seq=5))
+            await ws.send(frame(6, flags=1))  # first frame after a reconnect
+            await ws.send(stop(3, 4))  # seqs 1..4 were the overrun
+            await until(lambda: done(storage))
+        assert stats(storage) | {"frames_received": 3, "frames_missing": 4, "complete": True} == stats(
+            storage
+        )
+
+    run(storage, scenario, resume_grace=5)
+
+
+@pytest.mark.parametrize("grace_expired", [False, True])
+def test_resume_with_null_last_seq(storage: LocalStorage, grace_expired: bool) -> None:
+    """No frame reached the first connection, so the resumed start has last_seq null."""
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+        if grace_expired:
+            await until(lambda: done(storage))
+        async with dial() as ws:
+            await ws.send(start_msg(resumed=True, last_seq=None))
+            await ws.send(frame(0, flags=1))
+            await send(ws, 1, 2)
+            await ws.send(stop(3, 0))
+            await until(lambda: done(storage) and stats(storage)["complete"] is True)
+        assert frames_in_wav(storage) == 3
+        assert stats(storage) | {"frames_received": 3, "frames_missing": 0, "reconnects": 1} == stats(storage)
+
+    run(storage, scenario, resume_grace=0.2 if grace_expired else 5)
+
+
+def test_events_other_than_pause_change_nothing(storage: LocalStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+            for event in ("hold", "unhold", "mute", "unmute", "anything"):
+                await ws.send(json.dumps({"type": "event", "event": event, "ts_ms": 20}))
+            await ws.send('{"type":"event","event":"hold","ts_ms":null}')
+            await ws.send('{"type":"event","event":"dtmf","ts_ms":20,"digit":"5","duration_ms":160}')
+            await send(ws, 1)  # still open: the frame is written
+            await ws.send(stop(2, 0))
+            await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 2
+        assert stats(storage) | {"frames_missing": 0, "gaps": [], "complete": True} == stats(storage)
+
+    run(storage, scenario)
+
+
+def test_sip_hold_time_is_absent_from_the_tap(storage: LocalStorage) -> None:
+    """Pins today's behaviour, not a decision.
+
+    During SIP hold FreeSWITCH gives the tap no audio, ts_ms stops and hold and unhold can carry the
+    same ts_ms (module LIMITS.md). With no seq hole and no ts jump the receiver writes nothing for the
+    held time, so tap-stereo.wav is shorter than the call by the hold. Whether baseline-stereo.wav also
+    skips it is unverified (needs a real held call); nothing here says which one is right.
+    """
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, *range(50))
+            await ws.send('{"type":"event","event":"hold","ts_ms":1000}')
+            await ws.send('{"type":"event","event":"unhold","ts_ms":1000}')
+            await send(ws, *range(50, 100))  # ts 1000..1980: the held wall time does not show
+            await ws.send(stop(100, 0))
+            await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 100
+        assert stats(storage) | {"frames_missing": 0, "gaps": [], "complete": True} == stats(storage)
+
+    run(storage, scenario)
+
+
+@pytest.mark.xfail(
+    raises=AssertionError, strict=True, reason="paused time after a late reopen counts as loss"
+)
+def test_resume_replayed_after_grace_is_not_loss(storage: LocalStorage) -> None:
+    """Known wrong today, unreachable while esl-filter blocks pause.
+
+    The reopened session has no pause, so the replayed resume is ignored and the paused 60 s are
+    taken from ts_ms as about 3000 lost frames (session.py _trust_ts).
+    """
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0)
+            await ws.send('{"type":"event","event":"pause","ts_ms":20}')
+        await until(lambda: done(storage))
+        async with dial() as ws:
+            await ws.send(start_msg(resumed=True, last_seq=0))
+            await ws.send('{"type":"event","event":"resume","ts_ms":60020}')  # replayed after start
+            await ws.send(frame(1, ts=60020, flags=1))
+            await ws.send(stop(2, 0))
+            await until(lambda: done(storage) and stats(storage)["complete"] is True)
+        assert stats(storage)["frames_missing"] == 0
+
+    run(storage, scenario)
+
+
+def test_receiver_restart_mid_call(storage: LocalStorage) -> None:
+    async def before(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, *range(5))
+            await asyncio.sleep(0.1)
+            await tap.close()  # the receiver stops; the call goes on
+        assert stats(storage)["complete"] is False
+
+    async def after(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            # frames 5..7 went to the dying receiver and are not resent
+            await ws.send(start_msg(resumed=True, last_seq=7))
+            await ws.send(frame(8, flags=1))
+            await send(ws, 9)
+            await ws.send(stop(10, 0))
+            await until(lambda: stats(storage)["complete"] is True)
+
+    run(storage, before)
+    run(storage, after)
+    assert frames_in_wav(storage) == 10
+    assert stats(storage) == {
+        "frames_received": 7,
+        "frames_missing": 3,
+        "reconnects": 1,
+        "gaps": [{"at_ms": 100, "len_ms": 60}],
+        "complete": True,
+    }

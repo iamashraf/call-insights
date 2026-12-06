@@ -11,6 +11,10 @@ def test_frame_header_from_protocol_doc() -> None:
     assert (f.seq, f.ts_ms, len(f.pcm)) == (1, 20, 1280)
 
 
+def test_gap_flag_is_accepted() -> None:
+    assert parse_frame(frame(5, flags=1)).seq == 5  # bit 0: first frame after a gap, resume or reconnect
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -18,7 +22,8 @@ def test_frame_header_from_protocol_doc() -> None:
         frame(0)[:-1],
         frame(0) + b"\0",
         b"\x02" + frame(0)[1:],  # version
-        frame(0, flags=2),  # unknown flag bit
+        frame(0, flags=2),  # unknown flag bits: PROTOCOL.md says other bits are 0
+        frame(0, flags=4),
         frame(0)[:2] + b"\x00\x01" + frame(0)[4:],  # reserved
     ],
 )
@@ -32,6 +37,11 @@ def test_start_parsed_and_folder_date_from_metadata() -> None:
     assert isinstance(s, Start)
     assert s.call_uuid == UUID
     assert s.call_started_at == datetime(2026, 12, 1, 23, 59, 59, tzinfo=UTC)
+
+
+def test_uppercase_uuid_is_lowercased() -> None:
+    s = parse_text(start_msg(call_uuid=UUID.upper()))
+    assert isinstance(s, Start) and s.call_uuid == UUID
 
 
 @pytest.mark.parametrize(
@@ -52,6 +62,8 @@ def test_folder_date_falls_back_to_tap_start(meta: dict[str, str]) -> None:
         {"call_uuid": "../../etc/passwd"},
         {"call_uuid": UUID + "\n"},
         {"call_uuid": 5},
+        {"call_uuid": UUID + "0"},  # the module allows 256 characters; folders need the canonical 36
+        {"call_uuid": UUID + "a" * 220},  # 256
         {"started_at": "yesterday"},
         {"started_at": "2026-12-02T10:00:00"},
         {"resumed": "no"},
@@ -97,6 +109,8 @@ def test_event_and_stop_examples_from_protocol_doc() -> None:
     assert parse_text(dtmf) == TapEvent("dtmf", 7300)
     stop = '{"type":"stop","reason":"hangup","frames_sent":1500,"frames_dropped":0}'
     assert parse_text(stop) == Stop(frames_sent=1500, frames_dropped=0)
+    assert parse_text('{"type":"event","event":"hold","ts_ms":1000}') == TapEvent("hold", 1000)
+    assert parse_text('{"type":"event","event":"unhold","ts_ms":1000}') == TapEvent("unhold", 1000)
 
 
 @pytest.mark.parametrize("bad", ['"5"', "-1", "1.5", "true", "null", str(2**32), "[]"])
@@ -106,9 +120,19 @@ def test_bad_stop_counts_are_unknown_not_errors(bad: str) -> None:
     assert parse_text('{"type":"stop"}') == Stop(frames_sent=None, frames_dropped=None)
 
 
+def test_events_off_the_timeline_keep_a_bad_ts_as_zero() -> None:
+    assert parse_text('{"type":"event","event":"hold","ts_ms":null}') == TapEvent("hold", 0)
+
+
 @pytest.mark.parametrize(
     "text",
-    ['{"type":"nope"}', '{"type":"event","event":"later","ts_ms":1}', '{"type":"event","event":["x"]}'],
+    [
+        '{"type":"nope"}',
+        '{"type":"event","event":"later","ts_ms":1}',
+        '{"type":"event","event":["x"]}',
+        '{"type":"event","event":"mute","ts_ms":1}',  # conference mute: not supported, so unknown
+        '{"type":"event","event":"unmute","ts_ms":null}',
+    ],
 )
 def test_unknown_types_and_events_are_ignored(text: str) -> None:
     assert parse_text(text) is None
