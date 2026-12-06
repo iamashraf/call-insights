@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- A forged in-dialog BYE (To tag, Route through Kamailio) for a dialog Kamailio never saw.
-     Kamailio must refuse it (403) instead of relaying it to FreeSWITCH. -->
 <scenario name="in-dialog request without a dialog">
   <send retrans="500"><![CDATA[
 BYE sip:fs@freeswitch:5081;transport=tls SIP/2.0

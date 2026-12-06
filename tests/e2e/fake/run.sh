@@ -1,9 +1,4 @@
 #!/bin/sh
-# make e2e-fake: live audio from mod_audio_tap through the app, with fake model endpoints.
-# A scenario loopback call (generator leg plays 440 Hz, the 5000 leg plays 1000 Hz) goes
-# through Kamailio; rec-controller starts the tap over ESL; tap-receiver stores it;
-# insights-worker analyses it against tests/e2e/fake/fake_models.py.
-# Needs FAKE (the compose command with compose.fake.yaml) and RUN from the Makefile.
 set -u
 : "${FAKE:?} ${RUN:?}"
 PODMAN=${PODMAN:-podman}
@@ -13,14 +8,11 @@ SVCS="kamailio freeswitch esl-filter esl-proxy esl-proxy-runner rec-controller t
 API_IMG=localhost/call-insights-api
 s=0
 fail() { echo "FAIL $1"; s=1; }
-# Containers that share freeswitch's network namespace go first, or podman refuses to remove it.
 cleanup() {
-  # LOGDIR (optional): keep each container's log for debugging.
   [ -n "${LOGDIR:-}" ] && for c in $SVCS; do "$PODMAN" logs "call-insights_${c}_1" >"$LOGDIR/$c.log" 2>&1; done
   for c in esl-proxy esl-proxy-runner esl-filter $SVCS; do "$PODMAN" rm -f -t 2 "call-insights_${c}_1" >/dev/null 2>&1; done
 }
 
-# The only guard against the Mac's Ollama/whisper: no service may name them.
 if $FAKE config | awk '/^services:/{s=1;next} /^[^ ]/{s=0} s' | grep -Eq '9443|11434|8178|host\.containers\.internal'; then
   echo "FAIL a service still points at the host's model endpoints"; exit 1
 fi
@@ -35,14 +27,12 @@ sleep 25
 $PODMAN exec $FS sh -c 'fs_cli -H 127.0.0.1 -P 8021 -p "$(cat /run/freeswitch/esl_admin)" -x "module_exists mod_audio_tap"' \
   | grep -q true && echo "ok   mod_audio_tap is loaded" || fail "mod_audio_tap is loaded"
 
-# Record the module's audio_tap::stopped events through fs_cli inside the freeswitch container.
 ev=$(mktemp)
 $PODMAN exec $FS sh -c '{ printf "/event plain CUSTOM audio_tap::stopped\n"; sleep 50; printf "/exit\n"; } \
   | fs_cli -H 127.0.0.1 -P 8021 -p "$(cat /run/freeswitch/esl_admin)" -n' >"$ev" 2>&1 &
 listener=$!
 sleep 3
 $FAKE --profile test run --rm sipp tapcall || fail "scenario call placed"
-# Mid-call: the tapped (inbound) leg and its tap status.
 status=$($PODMAN exec $FS sh -c 'p=$(cat /run/freeswitch/esl_admin)
   for i in 1 2 3 4 5 6 7 8 9 10; do
     u=$(fs_cli -H 127.0.0.1 -P 8021 -p "$p" -x "show channels" | awk -F, "\$2==\"inbound\"{print \$1}" | head -n 1)
@@ -55,7 +45,7 @@ echo "mid-call status of $uuid: $(echo "$status" | tail -n +2)"
 echo "$status" | grep -q '"state":"connected"' && echo "$status" | grep -q '"frames_dropped":0' \
   && ! echo "$status" | grep -q '"frames_sent":0,' \
   && echo "ok   tap connected mid-call, sending, 0 frames dropped" || fail "tap connected mid-call, sending, 0 frames dropped"
-sleep 25   # the call plays about 27 s of audio (20 s tones, then speech)
+sleep 25
 wait $listener
 stopped=$(grep -o '{"reason"[^}]*}' "$ev")
 echo "audio_tap::stopped: $stopped"
@@ -78,7 +68,6 @@ log=$($PODMAN logs call-insights_fake-models_1 2>/dev/null)
 echo "$log" | grep -q '"path": "/whisper/inference", "client": "insights-worker"' \
   && echo "$log" | grep -q '"path": "/ollama/api/chat", "client": "insights-worker"' \
   && echo "ok   transcription and chat went to the fake" || fail "transcription and chat went to the fake"
-# The live per-turn path (VAD in tap-receiver) heard the speech and used the fake too.
 echo "$log" | grep -q '"path": "/whisper/inference", "client": "tap-receiver"' \
   && echo "$log" | grep -q '"path": "/ollama/api/chat", "client": "tap-receiver"' \
   && echo "ok   live transcription and chat went to the fake" || fail "live transcription and chat went to the fake"

@@ -1,7 +1,3 @@
-# Overlay for `make e2e-fake`: the live tap path with fake model endpoints.
-# Every model URL points at fake-models (alias host-proxy, it presents the host-proxy cert),
-# never at the Mac (host.containers.internal:9443, Ollama 11434, whisper 8178).
-# tap-receiver and insights-worker lose the edge network, so a missed URL cannot leave the VM.
 x-fake-urls: &fake-urls
   HOST_GATEWAY: host-proxy
   OLLAMA_URL: https://host-proxy:9000/ollama

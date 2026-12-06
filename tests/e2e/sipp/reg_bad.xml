@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- REGISTER with a wrong password: expect 401 again, or 403 once banned. -->
 <scenario name="register bad">
   <send retrans="500"><![CDATA[
 REGISTER sip:kamailio SIP/2.0

@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- A softphone: REGISTER as [user], then stay up 20 s; calls to it arrive out of this
-     call (other Call-ID) and are answered by the -oocsf scenario on the same connection. -->
 <scenario name="register and hold">
   <send retrans="500"><![CDATA[
 REGISTER sip:kamailio SIP/2.0

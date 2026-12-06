@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- INVITE [service] as [user]: answer the 407 challenge, expect the call to be answered, then BYE. -->
 <scenario name="uac with auth">
   <send retrans="500"><![CDATA[
 INVITE sip:[service]@kamailio SIP/2.0
@@ -61,12 +60,10 @@ a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubG
 ]]></send>
   <recv response="100" optional="true"/>
   <recv response="180" optional="true"/>
-  <!-- The answer must offer SDES SRTP. -->
   <recv response="200" rrs="true">
     <action>
       <ereg regexp="a=crypto:[0-9]+ AES_CM_128_HMAC_SHA1_80 inline:" search_in="body" check_it="true" assign_to="crypto"/>
       <log message="srtp answer: [$crypto]"/>
-      <!-- A softphone's forged identity headers in its reply must not reach us. -->
       <ereg regexp="spoofed" search_in="msg" check_it_inverse="true" assign_to="forged_reply"/>
       <log message="forged reply header: [$forged_reply]"/>
     </action>

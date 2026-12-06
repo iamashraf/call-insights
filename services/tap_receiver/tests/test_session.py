@@ -32,7 +32,7 @@ def test_writes_wav_and_stats(storage: LocalStorage) -> None:
     for i in range(50):
         feed(s, i)
     s.finalize(complete=True)
-    s.finalize(complete=False)  # idempotent
+    s.finalize(complete=False)
     assert read_wav(storage)[0] == 50 * 320
     assert stats(storage) == {
         "frames_received": 50,
@@ -129,7 +129,7 @@ def test_corrupt_previous_wav_does_not_stop_the_tap(storage: LocalStorage) -> No
     assert stats(storage)["frames_missing"] == 5
 
 
-@pytest.mark.parametrize("seq_after", [1, 51])  # seq may or may not advance while paused
+@pytest.mark.parametrize("seq_after", [1, 51])
 def test_paused_span_is_silence_not_loss(storage: LocalStorage, seq_after: int) -> None:
     s = CallSession(storage, PREFIX)
     feed(s, 0, ts=0)
@@ -148,7 +148,7 @@ def test_loss_next_to_a_pause_is_still_counted(storage: LocalStorage) -> None:
     feed(s, 0, ts=0)
     s.pause(60)
     s.resume(1060)
-    feed(s, 53, ts=1060)  # seq advanced over 50 paused frames, and 2 more were lost
+    feed(s, 53, ts=1060)
     s.finalize(complete=True)
     assert stats(storage)["frames_missing"] == 2
 
@@ -156,10 +156,10 @@ def test_loss_next_to_a_pause_is_still_counted(storage: LocalStorage) -> None:
 def test_frames_in_flight_before_a_pause_and_a_missed_resume(storage: LocalStorage) -> None:
     s = CallSession(storage, PREFIX)
     s.pause(40)
-    feed(s, 0, ts=0)  # captured before the pause, arrives after it
+    feed(s, 0, ts=0)
     feed(s, 1, ts=20)
-    feed(s, 2, ts=540)  # no resume seen
-    feed(s, 4, ts=580)  # the pause is over: this hole is loss
+    feed(s, 2, ts=540)
+    feed(s, 4, ts=580)
     s.finalize(complete=True)
     assert stats(storage)["frames_missing"] == 1
     assert read_wav(storage)[0] == 600 * 16
@@ -170,7 +170,7 @@ def test_loss_next_to_a_pause_when_seq_does_not_advance_over_it(storage: LocalSt
     feed(s, 0, ts=0)
     s.pause(60)
     s.resume(1060)
-    feed(s, 3, ts=1060)  # frames 1 and 2 lost before the pause; paused audio got no seq
+    feed(s, 3, ts=1060)
     s.finalize(complete=True)
     assert stats(storage)["frames_missing"] == 2
     assert read_wav(storage)[0] == 1080 * 16
@@ -194,7 +194,7 @@ def test_crashed_session_is_recovered(storage: LocalStorage) -> None:
     feed(crashed, 0)
     feed(crashed, 1)
     with storage.path(PART).open("ab") as f:
-        f.write(b"xy")  # cut off mid-sample by the crash
+        f.write(b"xy")
     recover(storage, PREFIX)
     assert read_wav(storage)[0] == 2 * 320
     assert stats(storage)["complete"] is False and stats(storage)["frames_received"] == 2
@@ -284,8 +284,6 @@ def test_finalize_failure_closes_the_file_and_still_writes_stats(
     calls: list[object] = []
 
     def fail(*args: object) -> None:
-        # LocalStorage.put syncs and renames too, so only the audio's sync (second, after the
-        # stats written before the publish) or rename fails
         calls.append(args[0])
         if (broken == "fsync" and len(calls) == 2) or str(args[0]).endswith(".part"):
             raise OSError("disk")
@@ -293,14 +291,14 @@ def test_finalize_failure_closes_the_file_and_still_writes_stats(
 
     monkeypatch.setattr(os, broken, fail)
     with contextlib.nullcontext() if published else pytest.raises(OSError):
-        s.finalize(complete=True)  # raises for the server to log, after the stats are written
+        s.finalize(complete=True)
     monkeypatch.undo()
     assert s._file.closed
     assert stats(storage)["complete"] is False
     names = sorted(p.name for p in storage.path(PREFIX).iterdir())
     if published:
         assert names == ["tap-stats.json", "tap-stereo.wav"]
-    else:  # the audio stays where the next start recovers it
+    else:
         assert names == [".tap-stereo.wav.part", "tap-stats.json"]
         recover(storage, PREFIX)
         assert read_wav(storage)[0] == 320
@@ -331,7 +329,7 @@ def test_reopen_counts_loss_even_when_last_seq_is_ahead_of_the_file(storage: Loc
     feed(s, 0)
     feed(s, 1)
     s.finalize(complete=False)
-    again = CallSession(storage, PREFIX, resumed=True, last_seq=5)  # 2..5 were sent, never saved
+    again = CallSession(storage, PREFIX, resumed=True, last_seq=5)
     feed(again, 6)
     feed(again, 7)
     again.finalize(complete=True)
@@ -343,10 +341,10 @@ def test_reopen_counts_loss_even_when_last_seq_is_ahead_of_the_file(storage: Loc
 @pytest.mark.parametrize(
     ("sent", "dropped", "missing"),
     [
-        (15, 5, 10),  # 20 seqs existed, 10 arrived
+        (15, 5, 10),
         (10, 5, 5),
         (10, 0, 0),
-        (2, 0, 0),  # fewer than arrived: nothing to add
+        (2, 0, 0),
     ],
 )
 def test_stop_counts_the_tail_from_the_seq_count(
@@ -364,7 +362,7 @@ def test_restart_then_stop_with_no_frame_counts_what_the_old_receiver_lost(stora
     s = CallSession(storage, PREFIX)
     for i in range(5):
         feed(s, i)
-    s.finalize(complete=False)  # the receiver stops; frames 5..7 reach no one
+    s.finalize(complete=False)
     again = CallSession(storage, PREFIX, resumed=True, last_seq=7)
     again.stopped(8, 0)
     again.finalize(complete=True)
@@ -378,10 +376,10 @@ def test_stats_without_next_seq_still_reopen(storage: LocalStorage) -> None:
     feed(s, 1)
     s.finalize(complete=False)
     old = stats(storage)
-    del old["next_seq"]  # written before next_seq existed
+    del old["next_seq"]
     storage.put(f"{PREFIX}/tap-stats.json", json.dumps(old).encode())
     again = CallSession(storage, PREFIX, resumed=True, last_seq=5)
-    feed(again, 6)  # loss taken from ts_ms
+    feed(again, 6)
     again.finalize(complete=True)
     assert stats(storage)["frames_missing"] == 4
 
@@ -392,7 +390,7 @@ def test_stats_lost_after_publish_fall_back_to_the_ts_rule(
     first = CallSession(storage, PREFIX)
     for i in range(5):
         feed(first, i)
-    first.finalize(complete=False)  # stats say next_seq 5
+    first.finalize(complete=False)
     second = CallSession(storage, PREFIX, resumed=True, last_seq=4)
     for i in range(5, 10):
         feed(second, i)
@@ -400,7 +398,7 @@ def test_stats_lost_after_publish_fall_back_to_the_ts_rule(
 
     def crash_after_publish(key: str, data: bytes) -> None:
         if storage.path(f"{PREFIX}/tap-stereo.wav").is_file() and not storage.path(PART).exists():
-            raise OSError("crash")  # the audio is published; the final stats never land
+            raise OSError("crash")
         real(key, data)
 
     monkeypatch.setattr(storage, "put", crash_after_publish)
@@ -408,8 +406,8 @@ def test_stats_lost_after_publish_fall_back_to_the_ts_rule(
         second.finalize(complete=True)
     monkeypatch.undo()
     assert read_wav(storage)[0] == 10 * 320
-    third = CallSession(storage, PREFIX, resumed=True, last_seq=12)  # 10..12 lost
+    third = CallSession(storage, PREFIX, resumed=True, last_seq=12)
     feed(third, 13)
     third.finalize(complete=True)
-    assert read_wav(storage)[0] == 14 * 320  # not padded from a stale next_seq 5
+    assert read_wav(storage)[0] == 14 * 320
     assert stats(storage)["frames_missing"] == 3

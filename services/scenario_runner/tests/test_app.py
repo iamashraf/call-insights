@@ -109,4 +109,4 @@ def test_serve_renders_every_scenario_before_listening(
     rendered: list[int] = []
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: rendered.append(len(env)))
     __main__.main()
-    assert rendered == [1]  # the good one is done before listening; the broken one did not stop it
+    assert rendered == [1]

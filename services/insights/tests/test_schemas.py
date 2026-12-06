@@ -156,7 +156,7 @@ def test_rtp_stats_reject_what_freeswitch_never_writes(raw: bytes) -> None:
 @pytest.mark.parametrize(
     "raw",
     [
-        b'{"stats": {}, "answered_s": 60}',  # unverified must be said, not assumed
+        b'{"stats": {}, "answered_s": 60}',
         b'{"stats": {}, "answered_s": -1, "flaws_verified": false}',
         b'{"stats": {}, "answered_s": 60, "flaws_verified": "yes"}',
     ],
@@ -210,7 +210,7 @@ def test_failed_outcome_is_stored_as_unknown() -> None:
 def test_insights_without_judge_still_valid() -> None:
     parsed = Insights.model_validate(INSIGHTS)
     assert parsed.judge is None
-    assert "judge" not in parsed.model_dump(mode="json")  # judge off: the file does not change
+    assert "judge" not in parsed.model_dump(mode="json")
     assert '"judge"' not in parsed.model_dump_json()
 
 
@@ -244,7 +244,7 @@ def test_judge_step_allowed_in_trace_not_in_failed_steps() -> None:
         "key_moments": [],
         "scorecard": [],
         "failed_steps": [],
-        "needs_review": list(get_args(ReviewReason)),  # every reason at once fits
+        "needs_review": list(get_args(ReviewReason)),
     }
     assert "judge_disagrees" in Findings.model_validate(findings).needs_review
     with pytest.raises(ValidationError):

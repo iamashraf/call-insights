@@ -1,8 +1,4 @@
-# SIPp (Debian sip-tester) plus socat for TLS, openssl and netcat for the Kamailio checks.
-# SIPp gives up on a TLS handshake after ~0.4 s (SSL_ERROR_WANT_READ retries), which a loaded
-# machine misses, so TLS is done by socat and SIPp speaks TCP to it.
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-# upgrade: security fixes published after the pinned base image was built.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends sip-tester openssl netcat-openbsd socat \
  && rm -rf /var/lib/apt/lists/*
 USER 10004:10004

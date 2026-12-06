@@ -46,7 +46,7 @@ def test_levels_and_noise_floor_per_channel() -> None:
     assert q.caller.peak_dbfs == pytest.approx(-17, abs=0.5)
     assert q.caller.speech_s == pytest.approx(5, abs=0.1)
     assert q.agent.speech_level_dbfs == pytest.approx(-30, abs=0.5)
-    assert q.agent.noise_floor_dbfs == quality.FLOOR_DBFS  # digital silence, clamped
+    assert q.agent.noise_floor_dbfs == quality.FLOOR_DBFS
     assert q.caller.flags == q.agent.flags == []
     assert q.caller.clipped_samples == 0 and q.caller.clipped_share == 0
 
@@ -59,15 +59,13 @@ def test_long_silence_and_talk_over() -> None:
 
 
 def test_short_gaps_and_overlaps_do_not_count() -> None:
-    # caller 0-2 s and 6.9-8.9 s (a 4.9 s gap), agent 8.4-9.7 s (0.5 s overlap)
     caller = np.concatenate([tone(2, -20), silence(4.9), tone(2, -20), silence(2.8)])
     agent = np.concatenate([silence(8.4), tone(1.3, -20, 300), silence(2)])
-    q = quality.measure(wav(caller, agent))  # 0.5 s overlap is a backchannel, not talk-over
+    q = quality.measure(wav(caller, agent))
     assert q.long_silences == [] and q.talk_over_count == 0 and q.talk_over_s == 0
 
 
 def test_flat_topped_runs_count_as_clipping_at_the_codec_ceiling() -> None:
-    # G.711 mu-law decodes to at most +-32124, so the ceiling is below int16 full scale.
     speech = np.concatenate([silence(2), tone(2, 3).clip(-32124, 32124)])
     q = quality.measure(wav(speech, silence(4)))
     assert q.caller.clipped_samples > 0
@@ -77,7 +75,7 @@ def test_flat_topped_runs_count_as_clipping_at_the_codec_ceiling() -> None:
 
 def test_single_full_scale_peaks_are_not_clipping() -> None:
     speech = np.concatenate([silence(2), tone(2, -20)])
-    speech[RATE * 2 :: 400] = 32767  # isolated samples, never 3 in a row
+    speech[RATE * 2 :: 400] = 32767
     q = quality.measure(wav(speech, silence(4)))
     assert q.caller.clipped_samples == 0 and q.caller.flags == []
 
@@ -94,13 +92,13 @@ def test_channel_without_signal_is_unavailable_not_zero(seconds: float) -> None:
     for ch in (q.caller, q.agent):
         assert ch.flags == ["no_signal"]
         assert (ch.speech_level_dbfs, ch.peak_dbfs, ch.noise_floor_dbfs, ch.clipped_share) == (None,) * 4
-    AudioQuality.model_validate_json(q.model_dump_json())  # no NaN or infinity reaches the file
+    AudioQuality.model_validate_json(q.model_dump_json())
 
 
 @pytest.mark.parametrize("rate", [8000, 16000, 48000])
 def test_any_supported_rate(rate: int) -> None:
     t = np.arange(rate * 2) / rate
-    speech = np.r_[np.zeros(rate * 2), np.sqrt(2) * 32768 * 0.1 * np.sin(2 * np.pi * 440 * t)]  # -20 dBFS
+    speech = np.r_[np.zeros(rate * 2), np.sqrt(2) * 32768 * 0.1 * np.sin(2 * np.pi * 440 * t)]
     q = quality.measure(wav(speech, np.zeros(rate * 4), rate))
     assert q.caller.speech_level_dbfs == pytest.approx(-20, abs=0.5)
 
@@ -110,7 +108,6 @@ def test_bad_audio_raises() -> None:
         quality.measure(b"RIFF junk")
 
 
-# The thresholds below are literals on purpose: a changed constant must fail here.
 @pytest.mark.parametrize(("pause", "talk_overs"), [(0.26, 1), (0.34, 2)])
 def test_only_pauses_under_the_hangover_are_bridged(pause: float, talk_overs: int) -> None:
     caller = np.concatenate([tone(2, -20), silence(pause), tone(2, -20), silence(2)])
@@ -120,12 +117,12 @@ def test_only_pauses_under_the_hangover_are_bridged(pause: float, talk_overs: in
 
 @pytest.mark.parametrize(("level", "speech_s"), [(-48, 2), (-52, 0)])
 def test_speech_gate(level: float, speech_s: float) -> None:
-    caller = np.concatenate([silence(2), tone(2, level)])  # digital silence: only the gate applies
+    caller = np.concatenate([silence(2), tone(2, level)])
     assert quality.measure(wav(caller, silence(4))).caller.speech_s == speech_s
 
 
 def test_steady_noise_is_not_speech() -> None:
-    noise = silence(8, -40)  # above the gate, so only the distance to the floor rejects it
+    noise = silence(8, -40)
     assert quality.measure(wav(noise, noise)).caller.speech_s == 0
 
 
@@ -139,5 +136,5 @@ def test_silence_spans_are_capped_but_the_total_is_not() -> None:
     caller = np.tile(np.concatenate([tone(0.5, -20), silence(5.2)]), 52)
     q = quality.measure(wav(caller, np.zeros(len(caller))))
     assert len(q.long_silences) == 50
-    assert q.long_silences[0].t == 0.5  # the earliest are kept
+    assert q.long_silences[0].t == 0.5
     assert q.long_silence_s == pytest.approx(52 * 5.2)

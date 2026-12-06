@@ -5,7 +5,6 @@ from api.db import Call, Store
 from insights.storage import call_prefix
 
 UUID = "0b6f9a52-1111-4222-8333-444455556666"
-# An older calls table, without the columns added since.
 OLD = """
 CREATE TABLE calls (
     uuid VARCHAR NOT NULL, source VARCHAR NOT NULL, caller VARCHAR NOT NULL, callee VARCHAR NOT NULL,
@@ -27,7 +26,7 @@ def test_old_database_keeps_its_rows_and_gains_columns(tmp_path: Path) -> None:
 
     url = f"sqlite:///{path}"
     Store(url, call_prefix)
-    store = Store(url, call_prefix)  # twice: idempotent
+    store = Store(url, call_prefix)
 
     with sqlite3.connect(path) as db:
         columns = [r[1] for r in db.execute("PRAGMA table_info(calls)")]

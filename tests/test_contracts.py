@@ -57,7 +57,6 @@ FREESWITCH_XML = ROOT / "freeswitch/conf/freeswitch.xml"
 AUDIO_TAP_CONF = ROOT / "freeswitch/conf/autoload_configs/audio_tap.conf.xml"
 ORIGIN = "https://localhost:8443"
 UUID = "6f1c2b3a-1111-4222-8333-944455556666"
-# Answered just before midnight UTC, tapped just after: every service must pick the same call folder.
 ANSWERED = datetime(2026, 12, 2, 23, 59, 59, 900000, tzinfo=UTC)
 TAPPED = "2026-12-03T00:00:00.100Z"
 PREFIX = f"2026/12/02/{UUID}"
@@ -72,7 +71,7 @@ class Stack:
         self.storage.root.mkdir()
         self.recordings = tmp / "recordings"
         self.recordings.mkdir()
-        self.requests: list[tuple[str, str, str, bytes, int]] = []  # sender, method, path, body, status
+        self.requests: list[tuple[str, str, str, bytes, int]] = []
 
         async def run_scenario(scenario_id: str) -> str:
             raise NotImplementedError
@@ -159,7 +158,6 @@ class _Recording(httpx.ASGITransport):
         return response
 
 
-# One reply per worker step. Turn t0 holds what the fake whisper heard.
 _HEARD = [{"turn": "t0", "words": "I was charged twice"}]
 _NOT_FOUND: dict[str, Any] = {"answer": "not_found", "quotes": []}
 STEP_REPLIES: dict[str, dict[str, Any]] = {
@@ -174,7 +172,6 @@ STEP_REPLIES: dict[str, dict[str, Any]] = {
 
 def fake_models(monkeypatch: pytest.MonkeyPatch, *, whisper_status: int = 200, broken: str = "") -> None:
     """`broken` names a worker step schema that gets an unusable reply."""
-    # whisper and Ollama answer over HTTP, so the real client code parses real-shaped replies.
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/whisper/inference":
@@ -183,7 +180,6 @@ def fake_models(monkeypatch: pytest.MonkeyPatch, *, whisper_status: int = 200, b
         assert request.url.path == "/ollama/api/chat"
         body = json.loads(request.content)
         schema = body["format"]
-        # The live path shares two schema titles; only the worker sends the transcript under this heading.
         worker = body["messages"][1]["content"].startswith("Transcript (JSON data):")
         reply: dict[str, Any]
         if worker and schema["title"] == broken:
@@ -205,7 +201,7 @@ def fake_models(monkeypatch: pytest.MonkeyPatch, *, whisper_status: int = 200, b
 
     monkeypatch.setattr(clients, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handle)))
     monkeypatch.setattr(tone, "_model", Emotion)
-    monkeypatch.setattr(vad, "_silero", lambda: lambda frame: 0.9 if any(frame) else 0.0)  # worker VAD
+    monkeypatch.setattr(vad, "_silero", lambda: lambda frame: 0.9 if any(frame) else 0.0)
     monkeypatch.setenv("OLLAMA_MODEL", "test-llm")
     monkeypatch.delenv("PII_REDACTION", raising=False)
 
@@ -275,7 +271,7 @@ async def tap(stack: Stack, command: str) -> None:
         live = analyzer.start(UUID)
         assert live
         session = CallSession(stack.storage, call_prefix(start.call_uuid, start.call_started_at))
-        for seq in range(4 * 70):  # four turns (enough for a live summary): 0.5 s speech, 0.9 s silence
+        for seq in range(4 * 70):
             level = 1000 if seq % 70 < 25 else 0
             agent = seq // 70 % 2
             samples = struct.pack("<hh", 0 if agent else level, level if agent else 0) * 320
@@ -366,7 +362,6 @@ def test_call_flows_from_rec_controller_through_worker_to_api(
         "reason_category": insights.findings.reason.category,
         "needs_review": bool(insights.findings.needs_review),
     }
-    # What the worker wrote is what the dashboard and the trace route can read.
     assert stack.get(f"/api/calls/{UUID}/trace")["trace"] == Trace.model_validate_json(trace).model_dump(
         mode="json"
     )
@@ -382,7 +377,6 @@ def test_call_flows_from_rec_controller_through_worker_to_api(
     everything = json.dumps(detail) + "".join(r[3].decode() for r in stack.requests)
     assert "4111" not in everything and "[CARD]" in everything
 
-    # api.sqlite3 and pending/ share the volume: a worker restart must not take them for calls.
     asyncio.run(stack.worker.requeue_unfinished())
     assert stack.worker.queue.qsize() == 0
 
@@ -390,7 +384,7 @@ def test_call_flows_from_rec_controller_through_worker_to_api(
 def test_quality_flows_from_freeswitch_and_the_recording_to_the_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert get_args(RtpStatName) == RTP_STATS  # rec-controller writes what the api accepts
+    assert get_args(RtpStatName) == RTP_STATS
     fake_models(monkeypatch)
     stack = Stack(tmp_path)
     rtp = {f"variable_rtp_audio_{name}": "12.50" for name in RTP_STATS}
@@ -415,7 +409,6 @@ def test_quality_flows_from_freeswitch_and_the_recording_to_the_api(
     assert audio == AudioQuality.model_validate_json(stack.storage.get(f"{PREFIX}/quality.json")).model_dump(
         mode="json"
     )
-    # recording() is a constant 1000 / -1000: no pauses, so it reads as a noise floor, not speech
     assert audio["caller"]["noise_floor_dbfs"] == pytest.approx(-30.3, abs=0.1)
     assert (audio["caller"]["speech_s"], audio["caller"]["flags"]) == (0, ["noisy"])
 
@@ -427,7 +420,7 @@ def test_failed_outcome_step_still_publishes(tmp_path: Path, monkeypatch: pytest
     assert [(r[2], r[4]) for r in stack.requests if r[4] >= 300] == []
     assert stack.events()[-1].type == "insights_ready"
     call = stack.detail()[0]["call"]
-    assert (call["status"], call["outcome"]) == ("ready", None)  # unknown
+    assert (call["status"], call["outcome"]) == ("ready", None)
 
 
 @pytest.mark.parametrize(
@@ -514,7 +507,7 @@ def test_audio_tap_config_uses_the_pinned_module_params() -> None:
         "max-message-bytes",
     }
     assert params["auth-bearer-file"] == "/run/secrets/audio_tap_token"
-    assert "audio_tap_token" not in FREESWITCH_XML.read_text()  # no global variable holds it
+    assert "audio_tap_token" not in FREESWITCH_XML.read_text()
 
 
 def test_bearer_goes_to_the_url_rec_controller_starts() -> None:
@@ -563,7 +556,7 @@ def test_tail_loss_at_stop_reads_as_partial_without_waiting(tmp_path: Path) -> N
         session.write(parse_frame(struct.pack(">BBHIQ", 1, 0, 0, seq, seq * 20) + bytes(1280)))
     stop = parse_text('{"type":"stop","reason":"hangup","frames_sent":10,"frames_dropped":5}')
     assert isinstance(stop, Stop) and stop.frames_sent is not None and stop.frames_dropped is not None
-    session.stopped(stop.frames_sent, stop.frames_dropped)  # what TapServer does on stop
+    session.stopped(stop.frames_sent, stop.frames_dropped)
     session.finalize(complete=True)
 
     async def send(command: str) -> None:
@@ -571,7 +564,7 @@ def test_tail_loss_at_stop_reads_as_partial_without_waiting(tmp_path: Path) -> N
 
     async def main() -> dict[str, Any]:
         controller, client = stack.controller(send)
-        controller.tap_wait = 5  # a stall waiting for complete would hit the timeout below
+        controller.tap_wait = 5
         async with client, asyncio.timeout(1):
             tap, _ = await controller._tap_result(prefix)
         return tap

@@ -10,7 +10,7 @@ import pytest
 from insights import tone
 from insights.vad import Segmenter
 
-FRAME = 1024  # 512 samples, 32 ms
+FRAME = 1024
 
 
 def prob(frame: bytes) -> float:
@@ -27,7 +27,7 @@ def test_utterance_ends_after_600ms_silence() -> None:
     out = seg.feed(audio(64, False))
     assert len(out) == 1
     start, pcm = out[0]
-    assert start == pytest.approx(0.96 - 6 * 0.032)  # pre-roll
+    assert start == pytest.approx(0.96 - 6 * 0.032)
     assert len(pcm) == (6 + 31 + 6) * FRAME
     assert seg.flush() == []
 
@@ -111,7 +111,6 @@ def test_model_loads_only_pinned_files(
 
 
 def test_download_holds_a_cache_wide_lock(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # tap-receiver and insights-worker share the cache volume and both download at start.
     import fcntl
 
     (tmp_path / "model.pt").write_bytes(b"weights")
@@ -144,7 +143,7 @@ def test_download_lock_wait_is_bounded(monkeypatch: pytest.MonkeyPatch, tmp_path
     hub.snapshot_download = lambda *a, **k: pytest.fail("downloaded without the lock")  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "modelscope.hub.snapshot_download", hub)
     with (tmp_path / ".emotion2vec_plus_base.lock").open("a") as other:
-        fcntl.flock(other, fcntl.LOCK_EX)  # another service is downloading and stalled
+        fcntl.flock(other, fcntl.LOCK_EX)
         with pytest.raises(TimeoutError):
             tone._model_dir()
 
@@ -191,13 +190,13 @@ def test_queued_tone_calls_leave_the_default_executor_free(monkeypatch: pytest.M
 
     async def main() -> None:
         first = asyncio.create_task(tone.classify_async(b"1"))
-        await asyncio.sleep(0)  # let it take the tone thread first
+        await asyncio.sleep(0)
         with pytest.raises(TimeoutError):
-            await asyncio.wait_for(tone.classify_async(b"2"), 0.1)  # a caller gives up while queued
+            await asyncio.wait_for(tone.classify_async(b"2"), 0.1)
         assert await asyncio.wait_for(asyncio.to_thread(lambda: 1), 1) == 1
         release.set()
         await first
         await tone.classify_async(b"3")
 
     asyncio.run(main())
-    assert ran == [b"1", b"3"]  # the abandoned call never runs
+    assert ran == [b"1", b"3"]

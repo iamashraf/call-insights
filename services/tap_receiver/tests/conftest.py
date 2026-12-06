@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from insights.storage import LocalStorage
 
-sys.path.insert(0, str(Path(__file__).parent))  # --import-mode=importlib does not do this
+sys.path.insert(0, str(Path(__file__).parent))
 
 
 @pytest.fixture

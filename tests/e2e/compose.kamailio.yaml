@@ -1,6 +1,3 @@
-# Overlay for the Kamailio checks: a SIPp UAS that answers as "freeswitch" (with the
-# freeswitch cert) so routing can be tested without FreeSWITCH. Do not run it next to
-# the real freeswitch service. Used by `make e2e-kamailio`.
 services:
   fake-freeswitch:
     image: localhost/call-insights-sipp
@@ -12,10 +9,9 @@ services:
     user: "10004:10004"
     networks:
       internal:
-        ipv4_address: 172.31.250.10   # where Kamailio's extra_hosts entry points
+        ipv4_address: 172.31.250.10
         aliases: [freeswitch]
     volumes: ["./tests/e2e/sipp:/sipp:ro,z"]
-    # TLS (client cert required, dev CA) by socat; SIPp answers behind it over TCP.
     entrypoint:
       - sh
       - -c

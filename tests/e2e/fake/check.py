@@ -24,7 +24,7 @@ SPEECH = (
     ("caller", "en_US-joe-medium", "Hello, I am calling about my last bill."),
     ("agent", "en_US-kristin-medium", "Thank you, let me check that for you."),
 )
-MIN_DBFS = -40.0  # a played tone is around -13 dBFS; silence or comfort noise is far below this
+MIN_DBFS = -40.0
 ORIGIN = "https://localhost:8443"
 fails: list[str] = []
 
@@ -36,17 +36,16 @@ def check(ok: bool, what: str) -> None:
 
 
 def tones(out: str) -> None:
-    from scenario_runner.render import piper, to_8k  # only in the scenario-runner image
+    from scenario_runner.render import piper, to_8k
 
     os.makedirs(out, exist_ok=True)
-    gap = b"\0\0" * 4000  # 0.5 s
+    gap = b"\0\0" * 4000
     said = {s: to_8k(*piper(v, t)).tobytes() for s, v, t in SPEECH}
     for name, hz in (("caller", CALLER_HZ), ("agent", AGENT_HZ)):
         tone = b"".join(
             struct.pack("<h", int(8000 * math.sin(2 * math.pi * hz * i / 8000)))
             for i in range(8000 * SECONDS)
         )
-        # Caller speaks, then agent; each side is silent while the other talks.
         speech = b"".join(gap + (said[s] if s == name else b"\0" * len(said[s])) for s, _, _ in SPEECH)
         with wave.open(os.path.join(out, f"{name}.wav"), "wb") as w:
             w.setnchannels(1)
@@ -80,7 +79,7 @@ def audio(path: str, label: str) -> float:
     for side, x, want, other in sides:
         rms = math.sqrt(sum(v * v for v in x) / max(len(x), 1))
         dbfs = 20 * math.log10(rms) if rms else -120.0
-        mid = x[rate * SECONDS // 4 : 3 * rate * SECONDS // 4]  # the tone part, clear of ringing and speech
+        mid = x[rate * SECONDS // 4 : 3 * rate * SECONDS // 4]
         p_want, p_other = goertzel(mid, rate, want), goertzel(mid, rate, other)
         print(f"  {side}: rms {dbfs:.1f} dBFS, {want} Hz power {p_want:.2e}, {other} Hz power {p_other:.2e}")
         check(dbfs > MIN_DBFS, f"{label} {side} carries audio ({dbfs:.1f} dBFS > {MIN_DBFS})")

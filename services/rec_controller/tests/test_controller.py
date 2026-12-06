@@ -12,7 +12,7 @@ from insights.storage import LocalStorage, call_prefix
 from rec_controller.controller import Controller
 
 UUID = "6f1c2b3a-1111-4222-8333-944455556666"
-ANSWERED = 1764669600_000000  # 2025-12-02T10:00:00Z in microseconds
+ANSWERED = 1764669600_000000
 PREFIX = f"2025/12/02/{UUID}"
 AUDIO = b"RIFF" + b"\x01" * 5000
 
@@ -250,7 +250,7 @@ def test_max_taps_refusal_still_runs_the_job(tmp_path: Path, caplog: pytest.LogC
                 "Event-Name": "BACKGROUND_JOB",
                 "Job-Command": "audio_tap",
                 "Job-Command-Arg": f"{UUID} start wss://tap-receiver:9300/tap {{}}",
-                "_body": "-ERR max-taps reached\n",  # mod_audio_tap.c:765
+                "_body": "-ERR max-taps reached\n",
             }
         )
         await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE"))
@@ -467,7 +467,6 @@ def test_recording_is_opened_without_following_links(
         secret.write_bytes(b"password")
         if kind == "symlink":
             path.symlink_to(secret)
-            # as if the link replaced the file after any check by name
             monkeypatch.setattr(Path, "is_symlink", lambda self: False)
         else:
             os.mkfifo(path)
@@ -611,7 +610,7 @@ def test_failed_finish_is_retried_without_an_esl_reconnect(tmp_path: Path) -> No
         await w.controller.drain()
         assert w.jobs == []
         sweeper = asyncio.create_task(w.controller.sweep_forever())
-        while not w.jobs:  # noqa: ASYNC110 (the first pass fails too)
+        while not w.jobs:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
         sweeper.cancel()
         await w.controller.drain()
@@ -641,7 +640,7 @@ def test_a_failing_sweep_does_not_stop_the_timer(tmp_path: Path) -> None:
     ("answered", "seconds"),
     [
         (ANSWERED / 1_000_000, 5),
-        (1764719999.0, 0),  # 2025-12-02T23:59:59Z, and the recording ends after midnight
+        (1764719999.0, 0),
     ],
 )
 def test_sweep_finds_a_completed_call_without_walking_the_volume(
@@ -670,7 +669,6 @@ def test_sweep_finds_a_completed_call_without_walking_the_volume(
     run(tmp_path, scenario)
 
 
-# --- RTP stats per leg (switch_core_media.c set_stats, FreeSWITCH v1.11.4) ---
 AGENT_LEG = "7a2d3c4b-2222-4333-8444-a55566667777"
 RTP = {
     "in_raw_bytes": "331200", "in_media_bytes": "331200", "in_packet_count": "3250",
@@ -695,7 +693,7 @@ def agent_hangup(**over: str) -> dict[str, Any]:
         "Call-Direction": "outbound",
         "variable_originator": UUID,
         "Caller-Channel-Answered-Time": str(ANSWERED + 10_000000),
-        "Caller-Channel-Hangup-Time": str(ANSWERED + 70_000000),  # 60 s answered
+        "Caller-Channel-Hangup-Time": str(ANSWERED + 70_000000),
         **rtp_vars(),
         **over,
     }
@@ -720,7 +718,7 @@ def test_rtp_stats_are_kept_per_leg_in_either_order(tmp_path: Path, agent_first:
         if agent_first:
             await w.controller.handle(agent_hangup())
         await w.controller.handle(caller)
-        await w.controller.drain()  # the caller's call is finished and forgotten
+        await w.controller.drain()
         if not agent_first:
             await w.controller.handle(agent_hangup())
             await w.controller.drain()
@@ -728,7 +726,7 @@ def test_rtp_stats_are_kept_per_leg_in_either_order(tmp_path: Path, agent_first:
             "stats": RTP_PARSED | {"in_mos": 3.9}, "answered_s": 65.0, "flaws_verified": True,
         }  # fmt: skip
         assert leg_file(w, "agent") == {"stats": RTP_PARSED, "answered_s": 60.0, "flaws_verified": True}
-        assert "rtp" not in json.dumps(w.metadata())  # metadata.json is unchanged
+        assert "rtp" not in json.dumps(w.metadata())
         assert w.jobs == [UUID]
 
     run(tmp_path, scenario)
@@ -737,8 +735,8 @@ def test_rtp_stats_are_kept_per_leg_in_either_order(tmp_path: Path, agent_first:
 @pytest.mark.parametrize(
     "values",
     [
-        {},  # no media handle: FreeSWITCH sets none of them
-        RTP | {"in_media_packet_count": "0"},  # nothing received: R and MOS keep their defaults
+        {},
+        RTP | {"in_media_packet_count": "0"},
         {k: "nan" for k in RTP},
     ],
 )
@@ -760,7 +758,7 @@ def test_hostile_rtp_values_are_dropped(tmp_path: Path) -> None:
         "in_mos": "inf",
         "in_quality_percentage": "1e999",
         "in_flaw_total": "1_000",
-        "in_skip_packet_count": "٣",  # an Arabic-Indic digit: int() would take it
+        "in_skip_packet_count": "٣",
         "in_jitter_loss_rate": "-0.50",
         "in_raw_bytes": "9" * 40,
         "in_jitter_burst_rate": " 1",
@@ -780,7 +778,7 @@ def test_hostile_rtp_values_are_dropped(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "over",
     [
-        {"variable_originator": "6f1c2b3a-0000-4222-8333-944455556666"},  # a call we never answered
+        {"variable_originator": "6f1c2b3a-0000-4222-8333-944455556666"},
         {"variable_originator": f"../{UUID}"},
         {"variable_originator": ""},
         {"Call-Direction": "inbound"},
@@ -803,10 +801,10 @@ PERFECT = RTP | {"in_flaw_total": "0", "in_quality_percentage": "100.00", "in_mo
 @pytest.mark.parametrize(
     ("values", "verified"),
     [
-        (PERFECT, True),  # 3240 x 20.01 ms covers the 65 s answered
-        (PERFECT | {"in_media_packet_count": "500"}, False),  # most of the call is missing
-        (PERFECT | {"in_mean_interval": "0.00"}, False),  # check_jitter never ran: defaults
-        (RTP, True),  # flaws were counted, so they are not the defaults
+        (PERFECT, True),
+        (PERFECT | {"in_media_packet_count": "500"}, False),
+        (PERFECT | {"in_mean_interval": "0.00"}, False),
+        (RTP, True),
         ({k: v for k, v in PERFECT.items() if k != "in_flaw_total"}, False),
     ],
 )
@@ -841,7 +839,7 @@ def test_unanswered_call_gets_no_call_folder(tmp_path: Path) -> None:
         unanswered = {"Caller-Channel-Answered-Time": "0", **rtp_vars()}
         await w.controller.handle(event("CHANNEL_HANGUP_COMPLETE", **unanswered))
         await w.controller.drain()
-        assert w.events == []  # a call_ended alone would leave the api showing it as processing
+        assert w.events == []
         assert not any("rtp-" in k for k in w.storage.list(""))
         assert w.storage.list("2025/") == []
 

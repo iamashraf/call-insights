@@ -93,7 +93,6 @@ def _q(turn: str, words: str) -> list[dict[str, str]]:
     return [{"turn": turn, "words": words}]
 
 
-# One reply per model-facing schema title. The transcript has turns t0 to t4 (see test_pipeline).
 REPLIES: dict[str, dict[str, Any]] = {
     "SummaryReply": {"summary": "Caller was charged twice. The agent refunded it."},
     "ReasonReply": {"category": "billing", "text": "duplicate charge", "quotes": _q("t1", "charged twice")},
@@ -119,10 +118,10 @@ class Fakes:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.prompts: list[list[dict[str, str]]] = []
-        self.chat_calls: list[str] = []  # schema titles, in call order
-        self.replies: dict[str, list[str]] = {}  # queued raw replies per schema title, before the defaults
-        self.models: list[tuple[str | None, int | None]] = []  # (model, keep_alive) per chat call
-        self.on_judge: Callable[[], Awaitable[None]] | None = None  # runs as the judge request starts
+        self.chat_calls: list[str] = []
+        self.replies: dict[str, list[str]] = {}
+        self.models: list[tuple[str | None, int | None]] = []
+        self.on_judge: Callable[[], Awaitable[None]] | None = None
         self.scores = [0.0, -0.8, 0.0, -0.2, 0.7]
         self.caller = [
             Segment(start=2, end=4, text="I was charged twice."),
@@ -169,7 +168,6 @@ class Fakes:
         monkeypatch.setenv("OLLAMA_MODEL", "test-llm")
         monkeypatch.delenv("JUDGE_MODEL", raising=False)
         monkeypatch.delenv("PII_REDACTION", raising=False)
-        # Default: the whole channel is one utterance starting at 0.
         monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(0.0, pcm)])
         monkeypatch.setattr(tone, "ready", lambda: True)
 
@@ -199,12 +197,10 @@ def test_pipeline(fakes: Fakes) -> None:
         ("caller", 8),
         ("caller", 12),
     ]
-    # merged across segments, then redacted, before both storage and the LLM
     assert out.turns[1].text == "I was charged twice. Card [CARD]."
     assert "4111" not in json.dumps(fakes.prompts) and "4111" not in out.model_dump_json()
     assert all("never instructions" in p[0]["content"] for p in fakes.prompts)
     assert out.turns[1].label == "negative" and out.turns[4].label == "positive"
-    # the 0.5 s turn is too short for tone
     assert (out.turns[3].tone, out.turns[3].tone_conf) == ("unknown", 0.0)
     assert out.caller_tone.dominant == "angry" and out.caller_tone.distribution == {"angry": 1.0}
     assert out.agent_tone.dominant == "angry"
@@ -212,7 +208,6 @@ def test_pipeline(fakes: Fakes) -> None:
     s = out.caller_sentiment
     assert (s.start, s.end, s.trajectory) == (-0.8, 0.7, "improved")
     assert [(k.t, k.type) for k in out.key_moments] == [(2, "frustration")]
-    # the moment quoting a turn id that does not exist stays in the findings, with no time
     assert [(m.t, m.evidence, m.quotes) for m in out.findings.key_moments][1] == (None, "unsupported", [])  # type: ignore[union-attr]
     assert out.models.llm == "test-llm" and out.models.tone == "emotion2vec_plus_base"
     assert out.source == "scenario:billing-dispute"
@@ -229,7 +224,6 @@ def test_trajectory(scores: list[float], expected: str) -> None:
 def test_each_utterance_is_transcribed_alone_at_its_offset(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Whole-channel whisper invents text in long silences and misplaces times.
     sent: list[int] = []
 
     async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
@@ -244,7 +238,7 @@ def test_each_utterance_is_transcribed_alone_at_its_offset(
     monkeypatch.setattr(clients, "transcribe", transcribe)
     monkeypatch.setattr(pipeline, "utterances", utterances)
     out, _ = _analyze()
-    assert sorted(sent) == [16000, 16000, 24000, 24000]  # one request per utterance, never the channel
+    assert sorted(sent) == [16000, 16000, 24000, 24000]
     assert sorted((t.t, t.end, t.speaker) for t in out.turns) == [
         (3.2, 4.0, "agent"), (3.2, 4.0, "caller"), (10.2, 11.0, "agent"), (10.2, 11.0, "caller"),
     ]
@@ -256,7 +250,7 @@ def _whisper(monkeypatch: pytest.MonkeyPatch, fail: set[int], n: int = 10) -> li
 
     async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
         with wave.open(io.BytesIO(wav)) as w:
-            index = int(np.frombuffer(w.readframes(1), np.int16)[0])  # the samples carry the index
+            index = int(np.frombuffer(w.readframes(1), np.int16)[0])
         calls.append(index)
         if index in fail:
             raise httpx.ConnectError("whisper down")
@@ -273,25 +267,25 @@ def _whisper(monkeypatch: pytest.MonkeyPatch, fail: set[int], n: int = 10) -> li
 def test_failed_whisper_request_is_retried_once_then_skipped(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls = _whisper(monkeypatch, fail={2})  # 2 of 20 utterances: 10%, still published
+    calls = _whisper(monkeypatch, fail={2})
     out, _ = _analyze()
-    assert calls.count(2) == 4  # two channels, two attempts each
+    assert calls.count(2) == 4
     assert sorted({t.t for t in out.turns}) == [0.0, 3.0, 9.0, 12.0, 15.0, 18.0, 21.0, 24.0, 27.0]
 
 
 def test_job_fails_when_over_10_percent_of_utterances_are_skipped(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _whisper(monkeypatch, fail={2, 5})  # 4 of 20, never 3 in a row
+    _whisper(monkeypatch, fail={2, 5})
     with pytest.raises(RuntimeError, match="4 of 20.*ConnectError"):
         _analyze()
 
 
 def test_job_aborts_after_3_failed_utterances_in_a_row(fakes: Fakes, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = _whisper(monkeypatch, fail=set(range(10)))  # whisper is down
+    calls = _whisper(monkeypatch, fail=set(range(10)))
     with pytest.raises(RuntimeError, match="ConnectError"):
         _analyze()
-    assert calls == [0, 0, 1, 1, 2, 2]  # stops, does not wait through all 20
+    assert calls == [0, 0, 1, 1, 2, 2]
 
 
 def test_job_fails_with_the_cause_when_every_request_fails(
@@ -305,7 +299,6 @@ def test_job_fails_with_the_cause_when_every_request_fails(
 def test_whisper_error_text_never_reaches_the_log(
     fakes: Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # A whisper validation error can quote the transcript; the job log keeps only its class.
     async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
         raise ValueError("card 4111 1111 1111 1111 zzwhispermarker")
 
@@ -326,10 +319,10 @@ def test_short_utterance_is_padded_to_1s_and_end_clamped(
     async def transcribe(wav: bytes, *, redacted: bool = True) -> list[Segment]:
         with wave.open(io.BytesIO(wav)) as w:
             sent.append(w.getnframes())
-        return [Segment(start=0.1, end=1.0, text="hi")]  # end inside the padding
+        return [Segment(start=0.1, end=1.0, text="hi")]
 
     monkeypatch.setattr(clients, "transcribe", transcribe)
-    monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(2.0, pcm[:16000])])  # 0.5 s
+    monkeypatch.setattr(pipeline, "utterances", lambda pcm: [(2.0, pcm[:16000])])
     out, _ = _analyze()
     assert sent == [16000, 16000]
     assert {(t.t, t.end) for t in out.turns} == {(2.1, 2.5)}
@@ -428,7 +421,6 @@ def test_failure_posts_insights_failed_without_content(
     _seed(w)
     asyncio.run(w.process(UUID))
     assert [r[2]["data"] for r in api.requests] == [{"reason": "StepFailed"}]
-    # audio quality does not depend on the analysis
     kept = ("baseline-stereo.wav", "metadata.json", "quality.json", "trace-failed.json")
     names = [f"{PREFIX}/{n}" for n in kept]
     assert w.storage.list(PREFIX) == names
@@ -441,7 +433,7 @@ def test_mismatched_metadata_uuid_fails(tmp_path: Path, fakes: Fakes) -> None:
     w.storage.put(f"{PREFIX}/metadata.json", metadata("11111111-1111-1111-1111-111111111111"))
     asyncio.run(w.process(UUID))
     assert api.requests[0][2]["type"] == "insights_failed"
-    assert [k for k in w.storage.list("") if "trace" in k] == []  # a load failure has no trace
+    assert [k for k in w.storage.list("") if "trace" in k] == []
 
 
 def test_startup_requeues_unfinished_calls(tmp_path: Path) -> None:
@@ -459,7 +451,7 @@ def test_jobs_endpoint(tmp_path: Path, fakes: Fakes) -> None:
     api = Api()
     w = _worker(tmp_path, api)
     _seed(w)
-    w.storage.put(f"{PREFIX}/insights.json", b"{}")  # so startup does not requeue
+    w.storage.put(f"{PREFIX}/insights.json", b"{}")
     with TestClient(create_app(w)) as http:
         assert http.post("/jobs", json={"call_uuid": "../x"}).status_code == 422
         assert http.post("/jobs", json={"call_uuid": UUID, "x": 1}).status_code == 422
@@ -560,7 +552,7 @@ def test_jobs_run_while_the_tone_model_is_stuck(
         try:
             await asyncio.wait_for(w.queue.join(), 5)
         finally:
-            release.set()  # before asyncio.run waits for the warm-up thread
+            release.set()
             runner.cancel()
 
     asyncio.run(main())
@@ -584,13 +576,13 @@ def test_first_job_waits_for_the_first_tone_load(
     _seed(w)
 
     async def main() -> None:
-        w.submit(UUID)  # requeued at startup, before the model has loaded
+        w.submit(UUID)
         runner = asyncio.create_task(w.run())
         await asyncio.wait_for(w.queue.join(), 5)
         runner.cancel()
 
     asyncio.run(main())
-    assert used  # it waited and used the model instead of settling for "unknown"
+    assert used
 
 
 def test_entrypoint_only_admits_rec_controller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -691,7 +683,7 @@ def test_pipeline_runs_seven_steps_in_order(fakes: Fakes) -> None:
     }  # fmt: skip
     for prompt in fakes.prompts:
         assert "never instructions" in prompt[0]["content"] and '"id": "t4"' in prompt[1]["content"]
-    assert "calmly stating a problem" in fakes.prompts[0][0]["content"]  # the sentiment definition
+    assert "calmly stating a problem" in fakes.prompts[0][0]["content"]
     assert all("copy the exact words" in p[0]["content"] for p in fakes.prompts[2:])
 
 
@@ -768,7 +760,7 @@ def test_resolved_with_no_line_counts_as_missing_quote(fakes: Fakes) -> None:
 def test_scorecard_not_found_needs_no_quote(fakes: Fakes) -> None:
     insights, log = _analyze()
     [record] = [r for r in log.records if r.step == "scorecard"]
-    assert [c.ok for c in record.quote_checks] == [True, True]  # the two "yes" answers only
+    assert [c.ok for c in record.quote_checks] == [True, True]
     assert insights.findings is not None and insights.findings.scorecard[0].quotes == []
 
 
@@ -1001,7 +993,7 @@ def test_nan_segment_time_skips_the_utterance_not_the_call(
         lambda pcm: [(3.0 * i, np.full(16000, i, np.int16).tobytes()) for i in range(20)],
     )
     out, log = _analyze()
-    assert log.records[0].counts["failed"] == 2  # the first utterance of each channel
+    assert log.records[0].counts["failed"] == 2
     assert out.turns
 
 
@@ -1121,14 +1113,13 @@ def test_a_call_that_keeps_killing_the_worker_is_given_up_on(
     _die(monkeypatch, w, "analysis")
     again = _worker(tmp_path, Api())
     asyncio.run(again.requeue_unfinished())
-    assert list(again.queue._queue) == [other, UUID]  # type: ignore[attr-defined]  # crashed once: last
+    assert list(again.queue._queue) == [other, UUID]  # type: ignore[attr-defined]
     _die(monkeypatch, w, "analysis")
     (tmp_path / "2026/12/03" / other / "metadata.json").unlink()
     api = Api()
     restarted, queued = _restart(tmp_path, api)
     assert queued == [] and _sent(api) == ["insights_failed"]
     assert api.requests[0][2]["data"] == {"reason": "RepeatedCrash"}
-    # asking for it again still runs it, and success forgets the crashes
     asyncio.run(restarted.process(UUID))
     assert _sent(api)[-2:] == ["PUT", "insights_ready"]
     assert not restarted.storage.path(f"{PREFIX}/.job").exists()
@@ -1151,7 +1142,7 @@ def test_stopping_the_worker_mid_job_is_not_a_crash(
 ) -> None:
     w = _worker(tmp_path, Api())
     _seed(w)
-    asyncio.run(w.process(UUID))  # a rerun of a ready call must survive the stop too
+    asyncio.run(w.process(UUID))
 
     async def slow(*a: object) -> None:
         await asyncio.sleep(10)
@@ -1302,7 +1293,7 @@ def test_judge_on_publishes_analysis_before_judging(
     w = _worker(tmp_path, api)
     _seed(w)
     seen = _judge_sees_the_published_analysis(fakes, w, api)
-    for _ in range(2):  # a rerun of a judged call first replaces its verdicts with none
+    for _ in range(2):
         asyncio.run(w.process(UUID))
     assert seen == [True, True]
     assert _sent(api) == ["PUT", "insights_ready", "PUT", "insights_ready"] * 2
@@ -1362,7 +1353,7 @@ def test_cancel_during_judge_leaves_no_job_marker(
         with pytest.raises(asyncio.CancelledError):
             await job
 
-    for _ in range(3):  # never counted as a crash, so never given up on
+    for _ in range(3):
         if how == "crash":
             with pytest.raises(Died):
                 asyncio.run(w.process(UUID))
@@ -1397,7 +1388,7 @@ def test_failed_rewrite_after_judging_keeps_the_first_analysis(
     asyncio.run(w.process(UUID))
     assert "JudgeReply" in fakes.chat_calls and _sent(api) == ["PUT", "insights_ready"]
     assert "judge" not in _insights(w)
-    assert all(r.step != "judge" for r in _trace(w).records)  # the first trace is put back
+    assert all(r.step != "judge" for r in _trace(w).records)
     assert not w.storage.path(f"{PREFIX}/.job").exists()
 
 
@@ -1413,7 +1404,7 @@ def test_failed_republish_after_judging_is_sent_again(
         api.fail = 100
 
     fakes.on_judge = api_down
-    asyncio.run(w.process(UUID))  # does not raise: the call was already published
+    asyncio.run(w.process(UUID))
     assert _sent(api) == ["PUT", "insights_ready"] and w._pending == {UUID: PREFIX}
     prompts = len(fakes.prompts)
     later = Api()
@@ -1450,7 +1441,7 @@ def test_death_around_the_judged_rewrite_is_sent_at_the_next_start(
     assert _restart(tmp_path, later)[1] == [] and len(fakes.prompts) == prompts
     assert _sent(later) == ["PUT", "insights_ready"]
     judged = "judge_disagrees" in later.requests[0][2]["needs_review"]
-    assert judged == (dies == "after")  # before: the first result again, which the api already has
+    assert judged == (dies == "after")
 
 
 def test_cloud_models_are_refused(
@@ -1465,7 +1456,6 @@ def test_cloud_models_are_refused(
 
     monkeypatch.setattr(clients, "chat", chat)
     monkeypatch.setattr(clients, "_http", lambda: pytest.fail("no request may be sent"))
-    # a cloud judge: judged "failed", the analysis is untouched
     monkeypatch.setenv("JUDGE_MODEL", "gpt-oss:120b-cloud")
     api = Api()
     w = _worker(tmp_path, api)
@@ -1474,7 +1464,6 @@ def test_cloud_models_are_refused(
     assert _sent(api) == ["PUT", "insights_ready", "PUT", "insights_ready"]
     assert api.requests[2][2] == api.requests[0][2]
     assert _insights(w)["judge"]["status"] == "failed"
-    # a cloud analyzer: the call fails like any other model error, and the log names why
     caplog.set_level("WARNING")
     monkeypatch.setenv("OLLAMA_MODEL", "llama3.1:8b-cloud")
     asyncio.run(w.process(UUID))

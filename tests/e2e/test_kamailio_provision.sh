@@ -1,6 +1,4 @@
 #!/bin/sh
-# Checks kamailio/provision.sh. Runs inside the kamailio image:
-#   sh tests/e2e/test_kamailio_provision.sh
 set -u
 fail=0
 ok() { echo "ok   $1"; }
@@ -13,12 +11,11 @@ export SECRETS_DIR="$t/secrets" RUN_DIR="$t/run" HOST_LAN_IP=192.0.2.10
 mkdir -p "$SECRETS_DIR"
 printf 's3cret' > "$SECRETS_DIR/sip_password_1001"
 printf 'other' > "$SECRETS_DIR/sip_password_2000"
-printf 'x' > "$SECRETS_DIR/tls.key"   # unrelated secrets are ignored
+printf 'x' > "$SECRETS_DIR/tls.key"
 
 check "provision succeeds" "sh $here/kamailio/provision.sh"
 db="$RUN_DIR/kamailio.sqlite"
 q() { sqlite3 "$db" "$1"; }
-# Vectors: md5("1001:call-insights:s3cret"), md5("1001@call-insights:call-insights:s3cret")
 check "ha1 for 1001" "[ \"\$(q \"select ha1 from subscriber where username='1001'\")\" = d7016639430caeec672973a50443d70d ]"
 check "ha1b for 1001" "[ \"\$(q \"select ha1b from subscriber where username='1001'\")\" = 9a5a98dc15a1e45a2ce84f0e4d3013ea ]"
 check "two users" "[ \"\$(q 'select count(*) from subscriber')\" = 2 ]"
