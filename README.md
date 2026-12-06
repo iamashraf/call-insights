@@ -180,6 +180,12 @@ The repo and the images hold no default passwords.
 
 `make pki` creates a private CA in `secrets/pki/` and signs every certificate with it.
 
+The CA can only sign this stack's names and private-range IP addresses. The CA lasts 825 days and each certificate 180 days.
+
+- Renew certificates: `make pki-rotate`.
+- Replace the CA (expired, or made before the name limits): `make pki-rotate PKI_NEW_CA=1`. Then restart the stack and the host proxy, and trust the new `ca.crt`.
+- A new service name or hostname must be added to the list in `pki/issue.sh`, followed by a CA replacement.
+
 Whoever can read `secrets/pki/ca.key` can issue certificates that a browser trusting this CA accepts. Trust `ca.crt` only in a separate browser profile used for this app. Remove it from that profile when you are done.
 
 ### Containers and the Mac's loopback
