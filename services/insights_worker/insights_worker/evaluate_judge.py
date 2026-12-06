@@ -7,6 +7,7 @@ import asyncio
 import os
 import sys
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,12 +35,19 @@ class Report:
     false_alarms: int
     correct: int
     failed: int
+    skipped: int  # correct items of failed calls
+    unjudged: int  # items without a verdict, of the `items` not skipped
+    items: int
     missed: list[tuple[str, str]]  # case id, target
     alarms: list[tuple[str, str]]
 
 
 def load(path: Path) -> list[JudgeCase]:
-    return [JudgeCase.model_validate_json(line) for line in path.read_text().splitlines() if line.strip()]
+    cases = [JudgeCase.model_validate_json(line) for line in path.read_text().splitlines() if line.strip()]
+    twice = [case_id for case_id, n in Counter(c.id for c in cases).items() if n > 1]
+    if twice:
+        raise ValueError(f"duplicate case id: {', '.join(twice)}")
+    return cases
 
 
 def targets(result: Insights) -> list[str]:
@@ -54,19 +62,20 @@ def targets(result: Insights) -> list[str]:
 
 
 def score(cases: list[JudgeCase], judged: dict[str, Judge]) -> Report:
-    """Only `disagree` flags an item. A failed call flags nothing.
-
-    The totals come from the set, not the replies, so runs stay comparable.
-    """
-    r = Report(0, 0, 0, 0, 0, [], [])
+    """Only `disagree` flags an item. A failed call misses its planted items and skips its correct ones."""
+    r = Report(0, 0, 0, 0, 0, 0, 0, 0, [], [])
     for case in cases:
         got = judged[case.id]
-        flagged: set[str] = set()
-        if got.status == "failed":
-            r.failed += 1
-        else:
-            flagged = {v.target for v in got.verdicts if v.verdict == "disagree"}
+        failed = got.status == "failed"
+        r.failed += failed
+        verdicts = {} if failed else {v.target: v.verdict for v in got.verdicts}
+        flagged = {target for target, verdict in verdicts.items() if verdict == "disagree"}
         for target in targets(case.insights):
+            if failed and target not in case.planted:
+                r.skipped += 1
+                continue
+            r.items += 1
+            r.unjudged += target not in verdicts
             if target in case.planted:
                 r.planted += 1
                 if target in flagged:
@@ -100,7 +109,10 @@ def main(argv: list[str]) -> None:
     r = score(cases, asyncio.run(_run(cases, judge, model)))
     if cases and r.failed == len(cases):
         sys.exit(f"all {len(cases)} calls failed, so there is no score. Is the model reachable?")
-    print(f"caught {r.caught}/{r.planted}, false alarms {r.false_alarms}/{r.correct}, failed {r.failed}")
+    print(
+        f"caught {r.caught}/{r.planted}, false alarms {r.false_alarms}/{r.correct}, failed {r.failed}, "
+        f"skipped {r.skipped}, no verdict {r.unjudged}/{r.items}"
+    )
     for case_id, target in r.missed:
         print(f"missed: {case_id} {target}")
     for case_id, target in r.alarms:

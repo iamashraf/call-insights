@@ -37,9 +37,9 @@ def test_score_counts_caught_and_false_alarms() -> None:
 
     r = score([case], {"a": got})
 
-    assert (r.caught, r.planted, r.false_alarms, r.correct, r.failed) == (
-        1, 4, 1, len(targets(case.insights)) - 4, 0
-    )  # fmt: skip
+    n = len(targets(case.insights))
+    assert (r.caught, r.planted, r.false_alarms, r.correct, r.failed) == (1, 4, 1, n - 4, 0)
+    assert (r.skipped, r.unjudged, r.items) == (0, n - 5, n)
     assert r.missed == [("a", "reason"), ("a", "outcome"), ("a", "trajectory")]
     assert r.alarms == [("a", "scorecard:0")]
 
@@ -49,7 +49,17 @@ def test_failed_call_misses_its_planted_items_even_with_verdicts() -> None:
 
     r = score([case], {"a": judged({"outcome": "disagree", "summary": "disagree"}, status="failed")})
 
-    assert (r.caught, r.planted, r.false_alarms, r.failed) == (0, 1, 0, 1)
+    # Its correct items are no evidence either way, so they leave both denominators.
+    assert (r.caught, r.planted, r.false_alarms, r.correct, r.failed) == (0, 1, 0, 0, 1)
+    assert (r.skipped, r.unjudged, r.items) == (len(targets(case.insights)) - 1, 1, 1)
+
+
+def test_load_rejects_duplicate_ids(tmp_path: Path) -> None:
+    path = tmp_path / "judge.jsonl"
+    path.write_text("".join(first(i, []).model_dump_json() + "\n" for i in ("a", "b", "a")))
+
+    with pytest.raises(ValueError, match="duplicate case id: a"):
+        load(path)
 
 
 def run_main(
@@ -78,10 +88,12 @@ def test_main_prints_counts_ids_and_targets_only(
     seen = run_main(tmp_path, monkeypatch, {"a": "ok", "b": "failed"})
 
     out = capsys.readouterr().out
-    correct = 2 * (len(targets(load(CASES)[0].insights)) - 1)
+    n = len(targets(load(CASES)[0].insights))
     assert seen == [("judge-test", "a"), ("judge-test", "b")]
     assert "model: judge-test" in out
-    assert f"caught 1/2, false alarms 1/{correct}, failed 1" in out
+    # a: 2 verdicts of n items; b failed: n - 1 skipped, its planted item has no verdict.
+    counts = f"caught 1/2, false alarms 1/{n - 1}, failed 1, skipped {n - 1}, no verdict {n - 1}/{n + 1}"
+    assert counts in out.splitlines()
     assert "missed: b outcome" in out
     assert "false alarm: a summary" in out
     assert "SECRET" not in out
@@ -100,7 +112,7 @@ def test_every_call_failed_exits_non_zero_without_a_score(
 
 def test_case_file_is_valid() -> None:
     cases = load(CASES)  # validates every line against the schema
-    assert len({c.id for c in cases}) == len(cases)
+    assert sum(not c.planted for c in cases) >= 3  # clean controls
     planted = correct = 0
     for case in cases:
         result, findings = case.insights, case.insights.findings
