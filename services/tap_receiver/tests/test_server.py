@@ -44,7 +44,7 @@ Dial = Callable[..., Any]
 
 def run(storage: LocalStorage, scenario: Callable[[Dial, TapServer], Awaitable[None]], **kw: Any) -> None:
     async def main() -> None:
-        tap = TapServer(storage, call_prefix, TOKEN, **{"resume_grace": 0.2, "start_timeout": 0.5, **kw})
+        tap = TapServer(storage, call_prefix, TOKEN, **{"resume_grace": 0.2, "start_timeout": 5, **kw})
         server = await tap.serve("localhost", 0, server_ssl())
         port = server.sockets[0].getsockname()[1]
 
@@ -63,7 +63,7 @@ def run(storage: LocalStorage, scenario: Callable[[Dial, TapServer], Awaitable[N
             )
 
         try:
-            async with asyncio.timeout(10):
+            async with asyncio.timeout(60):  # a backstop: until() names what it waited for
                 await scenario(dial, tap)
         finally:
             await tap.close()
@@ -81,18 +81,28 @@ def frames_in_wav(storage: LocalStorage) -> int:
         return int(w.getnframes()) // 320
 
 
-async def until(cond: Callable[[], bool]) -> None:
+async def until(cond: Callable[[], bool], what: str, within: float = 20) -> None:
+    deadline = asyncio.get_running_loop().time() + within
     while not cond():  # noqa: ASYNC110 - polling test state
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError(f"timed out after {within} s waiting for {what}")
         await asyncio.sleep(0.01)
 
 
+def finalized(storage: LocalStorage, prefix: str = PREFIX) -> bool:
+    """The final tap-stats.json. finalize writes it with next_seq null before publishing the audio."""
+    path = storage.path(f"{prefix}/tap-stats.json")
+    return path.exists() and json.loads(path.read_bytes())["next_seq"] is not None
+
+
 def done(storage: LocalStorage) -> bool:
-    return storage.path(f"{PREFIX}/tap-stats.json").exists()
+    return finalized(storage)
 
 
 async def on_disk(storage: LocalStorage, frames: int) -> None:
     part = storage.path(f"{PREFIX}/.tap-stereo.wav.part")
-    await until(lambda: part.is_file() and part.stat().st_size == 44 + frames * 1280)
+    what = f"{frames} frames written to the .part file"
+    await until(lambda: part.is_file() and part.stat().st_size == 44 + frames * 1280, what)
 
 
 async def send(ws: ClientConnection, *seqs: int) -> None:
@@ -117,7 +127,7 @@ def test_call_end_to_end(storage: LocalStorage) -> None:
             await send(ws, 0, 1)
             await ws.send('{"type":"event","event":"dtmf","ts_ms":40,"digit":"5","duration_ms":160}')
             await ws.send('{"type":"stop","reason":"hangup","frames_sent":2,"frames_dropped":0}')
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 2
         assert stats(storage)["complete"] is True
 
@@ -173,7 +183,7 @@ def test_start_timeout(storage: LocalStorage) -> None:
         async with dial() as ws:
             assert await closed(ws) == 1008
 
-    run(storage, scenario)
+    run(storage, scenario, start_timeout=0.5)
 
 
 @pytest.mark.parametrize("bad", [b"junk", frame(1, flags=4), "junk", start_msg(), b"x" * 70000])
@@ -184,7 +194,7 @@ def test_bad_input_mid_call_closes_and_keeps_audio(storage: LocalStorage, bad: s
             await send(ws, 0)
             await ws.send(bad)
             assert await closed(ws) in (1008, 1009)
-        await until(lambda: done(storage))
+        await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 1
         assert stats(storage)["complete"] is False
 
@@ -201,7 +211,7 @@ def test_resume_after_disconnect(storage: LocalStorage) -> None:
             await ws.send(start_msg(resumed=True, last_seq=1))
             await send(ws, 4)
             await ws.send('{"type":"stop","reason":"hangup"}')
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 5
         assert stats(storage) == {
             "frames_received": 3,
@@ -220,12 +230,12 @@ def test_resumed_start_takes_over_half_open_connection(storage: LocalStorage) ->
         async with dial() as old, dial() as new:
             await old.send(start_msg())
             await send(old, 0)
-            await asyncio.sleep(0.1)
+            await on_disk(storage, 1)
             await new.send(start_msg(resumed=True, last_seq=0))
             await closed(old)
             await send(new, 1)
             await new.send('{"type":"stop","reason":"hangup"}')
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 2
 
     run(storage, scenario)
@@ -236,12 +246,12 @@ def test_fresh_start_cannot_overwrite_live_call(storage: LocalStorage) -> None:
         async with dial() as first, dial() as second:
             await first.send(start_msg())
             await send(first, 0)
-            await asyncio.sleep(0.1)
+            await on_disk(storage, 1)
             await second.send(start_msg())
             assert await closed(second) == 1008
             await send(first, 1)
             await first.send('{"type":"stop","reason":"hangup"}')
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 2
 
     run(storage, scenario)
@@ -262,7 +272,7 @@ def test_storage_failure_closes_only_that_tap(storage: LocalStorage) -> None:
         async with dial() as ws:
             await ws.send(start_msg())
             await ws.send('{"type":"stop","reason":"hangup"}')
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
 
     run(storage, scenario)
 
@@ -272,7 +282,7 @@ def test_shutdown_finalizes_live_calls(storage: LocalStorage) -> None:
         async with dial() as ws:
             await ws.send(start_msg())
             await send(ws, 0)
-            await asyncio.sleep(0.1)
+            await on_disk(storage, 1)
             await tap.close()
         assert frames_in_wav(storage) == 1
         assert stats(storage)["complete"] is False
@@ -301,7 +311,7 @@ def test_analysis_errors_do_not_touch_audio(storage: LocalStorage) -> None:
             await ws.send(start_msg())
             await send(ws, 0, 1, 2)
             await ws.send('{"type":"stop","reason":"hangup"}')
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 3
         assert call.fed == 3 and call.closed
 
@@ -344,7 +354,7 @@ def test_hung_live_pipeline_leaves_wav_complete(storage: LocalStorage) -> None:
             await ws.send(start_msg())
             await send(ws, *range(500))
             await ws.send('{"type":"stop","reason":"hangup"}')
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 500
         await calls[0].wait()
         assert analyzer.active == 0
@@ -362,7 +372,7 @@ def test_pause_events_and_unknown_messages(storage: LocalStorage) -> None:
             await ws.send('{"type":"event","event":"resume","ts_ms":1020}')
             await ws.send(frame(1, ts=1020, flags=1))  # the first frame after a resume has the gap flag
             await ws.send('{"type":"stop","reason":"hangup"}')
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert stats(storage)["frames_missing"] == 0
         assert frames_in_wav(storage) == 52
 
@@ -374,7 +384,7 @@ def test_shutdown_saves_audio_before_waiting_for_peers(storage: LocalStorage) ->
         async with dial() as ws:
             await ws.send(start_msg())
             await send(ws, 0)
-            await asyncio.sleep(0.1)
+            await on_disk(storage, 1)
             assert tap._server
             released = asyncio.Event()
             real = tap._server.wait_closed
@@ -386,8 +396,7 @@ def test_shutdown_saves_audio_before_waiting_for_peers(storage: LocalStorage) ->
             tap._server.wait_closed = slow_peer  # type: ignore[method-assign]
             closing = asyncio.create_task(tap.close())
             try:
-                async with asyncio.timeout(2):
-                    await until(lambda: done(storage))
+                await until(lambda: done(storage), "audio saved while a peer is still open")
                 assert not closing.done()
             finally:
                 released.set()
@@ -424,13 +433,13 @@ def test_slow_disk_work_does_not_stall_other_taps(
             if slow == "write":
                 await send(a, 0)
             await a.send('{"type":"stop","reason":"hangup"}')
-            await until(entered.is_set)
+            await until(entered.is_set, "the blocked disk call to start")
             await b.send(start_msg(call_uuid=OTHER))
             await send(b, 0)
             await b.send('{"type":"stop","reason":"hangup"}')
-            await until(lambda: storage.path(f"2026/12/02/{OTHER}/tap-stats.json").exists())
+            await until(lambda: finalized(storage, f"2026/12/02/{OTHER}"), "the other tap finalized")
             release.set()
-            await until(lambda: len(stalled) == 1)
+            await until(lambda: len(stalled) == 1, "the blocked disk call to return")
 
     run(storage, scenario)
     assert stalled == [False]
@@ -440,8 +449,10 @@ def test_late_resume_waits_for_the_finalize_in_progress(
     storage: LocalStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real = CallSession.finalize
+    finalizing = threading.Event()
 
     def slow(self: CallSession, complete: bool) -> None:
+        finalizing.set()
         time.sleep(0.2)
         real(self, complete)
 
@@ -451,12 +462,14 @@ def test_late_resume_waits_for_the_finalize_in_progress(
         async with dial() as ws:
             await ws.send(start_msg())
             await send(ws, 0)
-        await asyncio.sleep(0.1)  # grace 0.05 s has expired and finalize is running
+        await until(finalizing.is_set, "the grace to expire and finalize to start")
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=0))
             await send(ws, 1)
             await ws.send('{"type":"stop","reason":"hangup"}')
-            await until(lambda: done(storage) and stats(storage)["complete"] is True)
+            await until(
+                lambda: done(storage) and stats(storage)["complete"] is True, "complete final tap-stats.json"
+            )
         assert frames_in_wav(storage) == 2
 
     run(storage, scenario, resume_grace=0.05)
@@ -479,7 +492,7 @@ def test_finalize_waits_for_the_frame_being_written(
         async with dial() as ws:
             await ws.send(start_msg())
             await send(ws, 0)
-            await until(entered.is_set)
+            await until(entered.is_set, "the blocked disk call to start")
             closing = asyncio.create_task(tap.close())
             await asyncio.sleep(0.1)
             overtaken = done(storage)
@@ -511,7 +524,7 @@ def test_stop_with_a_lost_tail_counts_it_as_missing(storage: LocalStorage) -> No
             await ws.send(start_msg())
             await send(ws, *range(10))
             await ws.send(stop(10, 5))  # the 1 s drain at stop left 5 queued
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 10
         expected = {"frames_received": 10, "frames_missing": 5, "gaps": [{"at_ms": 200, "len_ms": 100}]}
         assert stats(storage) | expected | {"complete": True} == stats(storage)
@@ -529,7 +542,7 @@ def test_frames_lost_on_a_dead_connection_count_at_a_stop_with_no_frames(storage
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=14))
             await ws.send(stop(15, 5))
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 10
         expected = {"frames_received": 10, "frames_missing": 10, "gaps": [{"at_ms": 200, "len_ms": 200}]}
         assert stats(storage) | expected | {"reconnects": 1, "complete": True} == stats(storage)
@@ -555,7 +568,7 @@ def test_stop_counts_add_nothing_when_no_tail_is_lost(
             await ws.send(start_msg())
             await send(ws, 0, 1, 2, 3, 4, 10, 11, 12, 13, 14)
             await ws.send(stop(sent, dropped))
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert stats(storage)["frames_missing"] == 5
         assert stats(storage)["complete"] is True
 
@@ -571,7 +584,7 @@ def test_stop_reason_is_not_consulted_only_the_counts(storage: LocalStorage, rea
             await ws.send(start_msg())
             await send(ws, *range(5))
             await ws.send(stop(5, 0, reason))
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert stats(storage)["frames_missing"] == 0
         assert stats(storage)["complete"] is True
 
@@ -589,7 +602,7 @@ def test_gap_flag_frames_are_accepted(storage: LocalStorage) -> None:
             await ws.send(start_msg(resumed=True, last_seq=5))
             await ws.send(frame(6, flags=1))  # first frame after a reconnect
             await ws.send(stop(3, 4))  # seqs 1..4 were the overrun
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert stats(storage) | {"frames_received": 3, "frames_missing": 4, "complete": True} == stats(
             storage
         )
@@ -605,13 +618,15 @@ def test_resume_with_null_last_seq(storage: LocalStorage, grace_expired: bool) -
         async with dial() as ws:
             await ws.send(start_msg())
         if grace_expired:
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=None))
             await ws.send(frame(0, flags=1))
             await send(ws, 1, 2)
             await ws.send(stop(3, 0))
-            await until(lambda: done(storage) and stats(storage)["complete"] is True)
+            await until(
+                lambda: done(storage) and stats(storage)["complete"] is True, "complete final tap-stats.json"
+            )
         assert frames_in_wav(storage) == 3
         assert stats(storage) | {"frames_received": 3, "frames_missing": 0, "reconnects": 1} == stats(storage)
 
@@ -629,7 +644,7 @@ def test_events_other_than_pause_change_nothing(storage: LocalStorage) -> None:
             await ws.send('{"type":"event","event":"dtmf","ts_ms":20,"digit":"5","duration_ms":160}')
             await send(ws, 1)  # still open: the frame is written
             await ws.send(stop(2, 0))
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 2
         assert stats(storage) | {"frames_missing": 0, "gaps": [], "complete": True} == stats(storage)
 
@@ -653,7 +668,7 @@ def test_sip_hold_time_is_absent_from_the_tap(storage: LocalStorage) -> None:
             await ws.send('{"type":"event","event":"unhold","ts_ms":1000}')
             await send(ws, *range(50, 100))  # ts 1000..1980: the held wall time does not show
             await ws.send(stop(100, 0))
-            await until(lambda: done(storage))
+            await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 100
         assert stats(storage) | {"frames_missing": 0, "gaps": [], "complete": True} == stats(storage)
 
@@ -673,13 +688,15 @@ def test_resume_replayed_after_grace_is_not_loss(storage: LocalStorage) -> None:
             await ws.send(start_msg())
             await send(ws, 0)
             await ws.send('{"type":"event","event":"pause","ts_ms":20}')
-        await until(lambda: done(storage))
+        await until(lambda: done(storage), "final tap-stats.json")
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=0))
             await ws.send('{"type":"event","event":"resume","ts_ms":60020}')  # replayed after start
             await ws.send(frame(1, ts=60020, flags=1))
             await ws.send(stop(2, 0))
-            await until(lambda: done(storage) and stats(storage)["complete"] is True)
+            await until(
+                lambda: done(storage) and stats(storage)["complete"] is True, "complete final tap-stats.json"
+            )
         assert stats(storage)["frames_missing"] == 0
 
     run(storage, scenario)
@@ -697,7 +714,9 @@ def test_receiver_restart_then_stop_with_no_frame_counts_the_lost_frames(storage
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=7))  # 5..7 went to the dying receiver
             await ws.send(stop(8, 0))
-            await until(lambda: stats(storage)["complete"] is True)
+            await until(
+                lambda: done(storage) and stats(storage)["complete"] is True, "complete final tap-stats.json"
+            )
 
     run(storage, before)
     run(storage, after)
@@ -720,7 +739,9 @@ def test_receiver_restart_mid_call(storage: LocalStorage) -> None:
             await ws.send(frame(8, flags=1))
             await send(ws, 9)
             await ws.send(stop(10, 0))
-            await until(lambda: stats(storage)["complete"] is True)
+            await until(
+                lambda: done(storage) and stats(storage)["complete"] is True, "complete final tap-stats.json"
+            )
 
     run(storage, before)
     run(storage, after)
