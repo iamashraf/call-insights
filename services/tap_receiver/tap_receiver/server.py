@@ -241,19 +241,23 @@ class TapServer:
             if isinstance(parsed, Start):
                 raise ProtocolError("second start")
             if isinstance(parsed, Stop):
-                await self._finalize(uuid, True, ws)
+                await self._finalize(uuid, True, ws, parsed)
             elif isinstance(parsed, TapEvent) and parsed.event == "pause":
                 tap.session.pause(parsed.ts_ms)
             elif isinstance(parsed, TapEvent) and parsed.event == "resume":
                 tap.session.resume(parsed.ts_ms)
 
-    async def _finalize(self, uuid: str, complete: bool, ws: ServerConnection | None = None) -> None:
-        """With ws, only if that connection still owns the tap."""
+    async def _finalize(
+        self, uuid: str, complete: bool, ws: ServerConnection | None = None, stop: Stop | None = None
+    ) -> None:
+        """With ws, only if that connection still owns the tap. stop's counts may show a lost tail."""
         async with self._lock(uuid):
             tap = self._taps.get(uuid)
             if not tap or (ws and tap.ws is not ws):
                 return
             del self._taps[uuid]  # no more writes: the session now belongs to the disk thread
+            if stop and stop.frames_sent is not None and stop.frames_dropped is not None:
+                complete = tap.session.stopped(stop.frames_sent, stop.frames_dropped) and complete
             if tap.expiry:
                 tap.expiry.cancel()
             if tap.live:

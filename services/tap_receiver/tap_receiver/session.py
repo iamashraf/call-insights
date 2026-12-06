@@ -242,6 +242,16 @@ class CallSession:
         self.next_seq = frame.seq + 1
         return offset
 
+    def stopped(self, frames_sent: int, frames_dropped: int) -> bool:
+        """Counts the tail the client captured but never delivered. False if there was one.
+
+        Every captured frame has a seq and was either sent or dropped, so their sum is the seq count.
+        Holes before next_seq are already counted, so loss mid-call is not counted twice.
+        """
+        tail = frames_sent + frames_dropped - self.next_seq
+        self._lost(tail * FRAME_MS, tail)
+        return tail <= 0
+
     def finalize(self, complete: bool) -> None:
         """Always closes the file and writes stats; a .part that cannot be renamed stays for recover()."""
         if self.closed:

@@ -41,7 +41,8 @@ class TapEvent:
 
 @dataclass(frozen=True)
 class Stop:
-    pass
+    frames_sent: int | None  # None: absent or invalid
+    frames_dropped: int | None
 
 
 def parse_frame(data: bytes) -> Frame:
@@ -73,7 +74,7 @@ def parse_text(text: str) -> Start | TapEvent | Stop | None:
         raise ProtocolError("not an object")
     kind = msg.get("type")
     if kind == "stop":
-        return Stop()
+        return Stop(_count(msg.get("frames_sent")), _count(msg.get("frames_dropped")))
     if kind == "event":
         return _parse_event(msg)
     if kind == "start":
@@ -81,6 +82,10 @@ def parse_text(text: str) -> Start | TapEvent | Stop | None:
     if not isinstance(kind, str):
         raise ProtocolError("no type")
     return None
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value < 2**32 else None
 
 
 def _parse_event(msg: dict[str, object]) -> TapEvent | None:

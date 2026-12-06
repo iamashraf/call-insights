@@ -493,3 +493,75 @@ def test_recover_publishes_what_a_crash_left(storage: LocalStorage) -> None:
 
     asyncio.run(main())
     assert frames_in_wav(storage) == 1 and stats(storage)["complete"] is False
+
+
+def stop(sent: object, dropped: object, reason: str = "hangup") -> str:
+    return json.dumps({"type": "stop", "reason": reason, "frames_sent": sent, "frames_dropped": dropped})
+
+
+@pytest.mark.parametrize(
+    ("seqs", "sent", "dropped", "missing", "gaps"),
+    [
+        # Each captured frame gets a seq and is either sent or dropped (mod_audio_tap tap_buffer.c:78,
+        # tap_ws.c:1105,1123). So 15 + 5 seqs existed: 10..14 were sent and never arrived, 15..19 dropped.
+        (range(10), 15, 5, 10, [{"at_ms": 200, "len_ms": 200}]),
+        (range(10), 10, 5, 5, [{"at_ms": 200, "len_ms": 100}]),  # 1 s drain at stop left 5 queued
+    ],
+)
+def test_stop_with_a_lost_tail_is_not_complete(
+    storage: LocalStorage, seqs: range, sent: int, dropped: int, missing: int, gaps: list[dict[str, int]]
+) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, *seqs)
+            await ws.send(stop(sent, dropped))
+            await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 10
+        assert stats(storage) | {"frames_received": 10, "frames_missing": missing, "gaps": gaps} == stats(
+            storage
+        )
+        assert stats(storage)["complete"] is False
+
+    run(storage, scenario)
+
+
+@pytest.mark.parametrize(
+    ("sent", "dropped"),
+    [
+        (10, 5),  # the 5 dropped mid-call are the seq hole already counted: not counted twice
+        ("x", 5),  # unknown counts: the stop is trusted as before
+        (None, None),
+        (-1, 0),
+        (2, 0),  # fewer than arrived: nothing to add
+    ],
+)
+def test_stop_counts_add_nothing_when_no_tail_is_lost(
+    storage: LocalStorage, sent: object, dropped: object
+) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, 0, 1, 2, 3, 4, 10, 11, 12, 13, 14)
+            await ws.send(stop(sent, dropped))
+            await until(lambda: done(storage))
+        assert stats(storage)["frames_missing"] == 5
+        assert stats(storage)["complete"] is True
+
+    run(storage, scenario)
+
+
+@pytest.mark.parametrize("reason", ["hangup", "api", "server", "shutdown", "custom.reason"])
+def test_stop_reason_is_not_consulted_only_the_counts(storage: LocalStorage, reason: str) -> None:
+    """Every stop drains up to 1 s and counts the rest as dropped (module README, "Stop")."""
+
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, *range(5))
+            await ws.send(stop(5, 0, reason))
+            await until(lambda: done(storage))
+        assert stats(storage)["frames_missing"] == 0
+        assert stats(storage)["complete"] is True
+
+    run(storage, scenario)

@@ -95,7 +95,15 @@ def test_event_and_stop_examples_from_protocol_doc() -> None:
     assert parse_text('{"type":"event","event":"resume","ts_ms":6120}') == TapEvent("resume", 6120)
     dtmf = '{"type":"event","event":"dtmf","ts_ms":7300,"digit":"5","duration_ms":160}'
     assert parse_text(dtmf) == TapEvent("dtmf", 7300)
-    assert parse_text('{"type":"stop","reason":"hangup","frames_sent":1500,"frames_dropped":0}') == Stop()
+    stop = '{"type":"stop","reason":"hangup","frames_sent":1500,"frames_dropped":0}'
+    assert parse_text(stop) == Stop(frames_sent=1500, frames_dropped=0)
+
+
+@pytest.mark.parametrize("bad", ['"5"', "-1", "1.5", "true", "null", str(2**32), "[]"])
+def test_bad_stop_counts_are_unknown_not_errors(bad: str) -> None:
+    stop = parse_text(f'{{"type":"stop","reason":"api","frames_sent":{bad},"frames_dropped":{bad}}}')
+    assert stop == Stop(frames_sent=None, frames_dropped=None)
+    assert parse_text('{"type":"stop"}') == Stop(frames_sent=None, frames_dropped=None)
 
 
 @pytest.mark.parametrize(
