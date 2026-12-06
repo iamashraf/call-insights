@@ -13,6 +13,15 @@ for f in tls.key tls.crt ca.crt; do
   [ -s "$SECRETS_DIR/$f" ] || { echo "entrypoint: missing secret $f" >&2; exit 1; }
 done
 
+# freeswitch-egress writes this namespace's id once the host side is blocked; fail closed without it.
+EGRESS_READY=${EGRESS_READY:-/run/egress/ready}
+netns=$(readlink /proc/self/ns/net)
+i=0
+until [ "$(cat "$EGRESS_READY" 2>/dev/null)" = "$netns" ]; do
+  [ "$i" -lt "${EGRESS_WAIT:-60}" ] || { echo "entrypoint: host side not blocked in $netns ($EGRESS_READY)" >&2; exit 1; }
+  i=$((i + 1)); sleep 1
+done
+
 umask 077
 mkdir -p "$RUN_DIR/tls" "$RUN_DIR/log" "$RUN_DIR/db" "$RUN_DIR/storage" "$RUN_DIR/cache"
 cat "$SECRETS_DIR/tls.key" "$SECRETS_DIR/tls.crt" > "$RUN_DIR/tls/agent.pem"

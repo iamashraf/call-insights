@@ -4,7 +4,7 @@ set -u
 PODMAN=${PODMAN:-podman}
 FS=call-insights_freeswitch_1
 RUNNER_IMG=localhost/call-insights-scenario-runner
-SVCS="kamailio freeswitch esl-filter esl-proxy esl-proxy-runner rec-controller tap-receiver insights-worker api ui fake-models"
+SVCS="kamailio freeswitch esl-filter esl-proxy esl-proxy-runner rec-controller tap-receiver insights-worker api ui fake-models freeswitch-egress freeswitch-net"
 API_IMG=localhost/call-insights-api
 s=0
 fail() { echo "FAIL $1"; s=1; }
@@ -18,7 +18,7 @@ if $FAKE config | awk '/^services:/{s=1;next} /^[^ ]/{s=0} s' | grep -Eq '9443|1
 fi
 echo "ok   compose config: no service names host.containers.internal, 9443, 11434 or 8178"
 
-$FAKE build freeswitch esl-filter rec-controller tap-receiver insights-worker api ui scenario-runner || exit 1
+$FAKE build freeswitch freeswitch-egress esl-filter rec-controller tap-receiver insights-worker api ui scenario-runner || exit 1
 $FAKE up -d $SVCS || { cleanup; exit 1; }
 trap cleanup EXIT
 $RUN --user 10001:10001 -v call-insights_scenarios-build:/s -v "$PWD/tests/e2e/fake:/fake:ro,Z" \

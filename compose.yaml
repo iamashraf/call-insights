@@ -51,6 +51,29 @@ services:
       - {source: call_insights_sip_password_1001, target: sip_password_1001, uid: "10003", gid: "10003", mode: "0400"}
       - {source: call_insights_sip_password_2000, target: sip_password_2000, uid: "10003", gid: "10003", mode: "0400"}
 
+  freeswitch-net:
+    <<: *hardening
+    image: docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    init: true
+    command: ["sleep", "infinity"]
+    user: "65534:65534"
+    networks:
+      internal: {ipv4_address: 172.31.250.10, aliases: [freeswitch]}
+      edge: {}
+    extra_hosts: ["kamailio:172.31.250.5"]
+    ports: ["16384-16484:16384-16484/udp"]
+
+  freeswitch-egress:
+    <<: *hardening
+    build: ./freeswitch/egress
+    image: localhost/call-insights-freeswitch-egress
+    network_mode: "service:freeswitch-net"
+    depends_on: [freeswitch-net]
+    restart: on-failure
+    user: "0:0"
+    cap_add: [NET_ADMIN]
+    volumes: [freeswitch-egress:/run/egress]
+
   freeswitch:
     <<: *hardening
     build:
@@ -60,20 +83,18 @@ services:
       args:
         AUDIO_TAP: ${AUDIO_TAP:-off}
     image: localhost/call-insights-freeswitch
-    networks:
-      internal: {ipv4_address: 172.31.250.10}
-      edge: {}
-    extra_hosts: ["kamailio:172.31.250.5"]
+    network_mode: "service:freeswitch-net"
+    depends_on: [freeswitch-net]
     stdin_open: true
     user: "10002:10001"
     tmpfs: [/tmp, "/run/freeswitch:U,mode=0700"]
     environment:
       HOST_LAN_IP: ${HOST_LAN_IP:?set HOST_LAN_IP in .env}
       FS_SIP_IP: 172.31.250.10
-    ports: ["16384-16484:16384-16484/udp"]
     volumes:
       - recordings:/recordings
       - scenarios-build:/scenarios:ro
+      - freeswitch-egress:/run/egress:ro
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10002", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_freeswitch, target: tls.crt, uid: "10002", gid: "10001", mode: "0400"}
@@ -86,7 +107,7 @@ services:
     <<: *hardening
     build: ./freeswitch/esl-filter
     image: localhost/call-insights-esl-filter
-    network_mode: "service:freeswitch"
+    network_mode: "service:freeswitch-net"
     depends_on: [freeswitch]
     user: "10007:10007"
     environment:
@@ -97,7 +118,7 @@ services:
   esl-proxy:
     <<: *hardening
     image: docker.io/ghostunnel/ghostunnel:v1.11.5-distroless@sha256:a3199c5d87b90ebcaf83ac03ae4ae0c229e41118b6fc7ec5a7a4deb38ec6f0a4
-    network_mode: "service:freeswitch"
+    network_mode: "service:freeswitch-net"
     depends_on: [esl-filter]
     user: "10006:10006"
     command:
@@ -116,7 +137,7 @@ services:
   esl-proxy-runner:
     <<: *hardening
     image: docker.io/ghostunnel/ghostunnel:v1.11.5-distroless@sha256:a3199c5d87b90ebcaf83ac03ae4ae0c229e41118b6fc7ec5a7a4deb38ec6f0a4
-    network_mode: "service:freeswitch"
+    network_mode: "service:freeswitch-net"
     depends_on: [esl-filter]
     user: "10006:10006"
     command:
@@ -273,6 +294,7 @@ volumes:
     driver_opts: {o: "uid=10001,gid=10001"}
   model-cache:
     driver_opts: {o: "uid=10001,gid=10001"}
+  freeswitch-egress: {}
 
 secrets:
   call_insights_ca_crt: {external: true}

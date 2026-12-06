@@ -4,6 +4,7 @@ Static checks on the compose file; scripts/check-loopback-isolation.sh checks a 
 Runs under pytest, or as `python tests/test_network_isolation.py` with only PyYAML installed.
 """
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +79,71 @@ def test_relay_forwards_only_9443_to_the_host() -> None:
     containerfile = (ROOT / "host-relay/Containerfile").read_text()
     assert "rm -f /bin/busybox" in containerfile
     assert containerfile.splitlines()[0].split("@sha256:")[1]
+
+
+FS_GROUP = ("freeswitch-egress", "freeswitch", "esl-filter", "esl-proxy", "esl-proxy-runner")
+
+
+def test_edge_holds_only_the_freeswitch_namespace() -> None:
+    assert [n for n in SERVICES if "edge" in networks(n)] == ["freeswitch-net"]
+    for name in FS_GROUP:
+        assert SERVICES[name]["network_mode"] == "service:freeswitch-net", name
+    sharers = {n for n, s in SERVICES.items() if s.get("network_mode", "").startswith("service:")}
+    assert sharers == set(FS_GROUP)
+
+
+def test_namespace_holder_runs_nothing_privileged() -> None:
+    net = SERVICES["freeswitch-net"]
+    assert net["command"] == ["sleep", "infinity"]
+    assert net["image"].split("@sha256:")[1]
+    assert net["read_only"] is True and net["cap_drop"] == ["ALL"] and "cap_add" not in net
+    assert "no-new-privileges" in net["security_opt"]
+    assert not str(net["user"]).startswith("0")
+    assert net["networks"]["internal"] == {"ipv4_address": "172.31.250.10", "aliases": ["freeswitch"]}
+
+
+def test_published_ports_unchanged() -> None:
+    published = {n: s["ports"] for n, s in SERVICES.items() if "ports" in s}
+    assert published == {
+        "kamailio": ["5061:5061/tcp"],
+        "freeswitch-net": ["16384-16484:16384-16484/udp"],
+        "ui": ["127.0.0.1:8443:8443/tcp"],
+    }
+
+
+def test_only_the_egress_sidecar_has_a_capability() -> None:
+    added = {n: s["cap_add"] for n, s in SERVICES.items() if "cap_add" in s}
+    assert added == {"freeswitch-egress": ["NET_ADMIN"]}
+    for name, svc in SERVICES.items():
+        assert svc["cap_drop"] == ["ALL"], name
+        assert "no-new-privileges" in svc["security_opt"], name
+        assert "privileged" not in svc, name
+
+
+def test_egress_sidecar_is_one_shot_and_minimal() -> None:
+    egress = SERVICES["freeswitch-egress"]
+    assert "ports" not in egress and "networks" not in egress
+    assert egress["read_only"] is True
+    assert egress["restart"] == "on-failure"
+    assert egress["volumes"] == ["freeswitch-egress:/run/egress"]
+    assert "freeswitch-egress:/run/egress:ro" in SERVICES["freeswitch"]["volumes"]
+
+
+def test_egress_rules_block_the_host_side_and_keep_replies() -> None:
+    script = (ROOT / "freeswitch/egress/apply.sh").read_text()
+    rules = re.findall(r'echo "\s+([^"]*)"', script)
+    order = [r for r in rules if r.endswith((" accept", " reject"))]
+    assert "ct state established,related accept" in order[0]
+    assert any("192.168.127.0/24, 169.254.0.0/16 } reject" in r for r in order)
+    assert any("$gw reject" in r for r in order)
+    assert "127.0.0.0/8" not in script
+    assert script.index("nft -f -") < script.index('mv "$ready.tmp" "$ready"')
+
+
+def test_freeswitch_waits_for_the_egress_block() -> None:
+    entry = (ROOT / "freeswitch/entrypoint.sh").read_text()
+    assert entry.index("EGRESS_READY") < entry.index('exec "$FREESWITCH"')
+    assert "readlink /proc/self/ns/net" in entry
 
 
 if __name__ == "__main__":

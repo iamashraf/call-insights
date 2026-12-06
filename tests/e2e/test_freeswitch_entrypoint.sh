@@ -8,7 +8,8 @@ check() { if eval "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi; }
 here=$(cd "$(dirname "$0")/../.." && pwd)
 t=$(mktemp -d)
 export SECRETS_DIR="$t/secrets" RUN_DIR="$t/run" RECORDINGS_DIR="$t/rec" HOST_LAN_IP=192.0.2.10 FS_SIP_IP=172.31.250.10
-export FREESWITCH="$t/fake-freeswitch"
+export FREESWITCH="$t/fake-freeswitch" EGRESS_READY="$t/egress-ready" EGRESS_WAIT=0
+readlink /proc/self/ns/net > "$EGRESS_READY"
 printf '#!/bin/sh\necho "$@" > "%s/args"\n' "$t" > "$FREESWITCH"; chmod +x "$FREESWITCH"
 mkdir -p "$SECRETS_DIR" "$RECORDINGS_DIR"
 printf 'KEY\n' > "$SECRETS_DIR/tls.key"; printf 'CERT\n' > "$SECRETS_DIR/tls.crt"; printf 'CA\n' > "$SECRETS_DIR/ca.crt"
@@ -27,6 +28,10 @@ check "refuses bad HOST_LAN_IP" "! HOST_LAN_IP='1.2.3.4\"/><x' sh $here/freeswit
 check "freeswitch not started after refusal" "[ ! -e $t/args ]"
 check "refuses a missing FS_SIP_IP" "! FS_SIP_IP= sh $here/freeswitch/entrypoint.sh"
 check "refuses a bad FS_SIP_IP" "! FS_SIP_IP='1.2.3.4 x' sh $here/freeswitch/entrypoint.sh"
+check "refuses without the egress marker" "! EGRESS_READY=$t/none sh $here/freeswitch/entrypoint.sh"
+echo 'net:[1]' > "$t/other"
+check "refuses a marker from another network namespace" "! EGRESS_READY=$t/other sh $here/freeswitch/entrypoint.sh"
+check "freeswitch not started without the egress block" "[ ! -e $t/args ]"
 rm "$SECRETS_DIR/ca.crt"
 check "refuses missing CA (sofia would self-sign)" "! sh $here/freeswitch/entrypoint.sh"
 printf 'CA\n' > "$SECRETS_DIR/ca.crt"; : > "$SECRETS_DIR/tls.key"
