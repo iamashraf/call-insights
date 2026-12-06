@@ -23,7 +23,6 @@ class _JsonFormatter(logging.Formatter):
         if call_uuid := getattr(record, "call_uuid", None):
             out["call_uuid"] = str(call_uuid)
         if record.exc_info and record.exc_info[0]:
-            # The exception message is left out: it can quote transcripts or request bodies.
             out["error"] = record.exc_info[0].__name__
             out["trace"] = [
                 f"{f.filename}:{f.lineno} {f.name}" for f in traceback.extract_tb(record.exc_info[2])
@@ -35,5 +34,4 @@ def setup(service: str) -> None:
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(_JsonFormatter(service))
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
-    # httpx logs full URLs at INFO.
     logging.getLogger("httpx").setLevel(logging.WARNING)

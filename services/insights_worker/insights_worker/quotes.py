@@ -7,7 +7,7 @@ from insights.redact import redact
 from insights.schemas import MAX_TURN_ID, MAX_WORDS, QuoteCheck
 
 _CURLY = str.maketrans("‘’“”", "''\"\"")
-_TURN_ID = re.compile(r"t(0|[1-9][0-9]{0,5})")  # only ids as we write them: "t01" names no turn
+_TURN_ID = re.compile(r"t(0|[1-9][0-9]{0,5})")
 
 
 def normalise(text: str) -> str:
@@ -30,14 +30,12 @@ def _why(turn_id: str, words: str, texts: Sequence[str]) -> str | None:
     turn = normalise(texts[index])
     if len(said.split()) == 1 and said != turn:
         return "one word is only a quote when it is the whole turn"
-    # Whole words only: "arged tw" is not a quote of "charged twice", nor "t tell" of "can't tell".
     found = re.search(rf"(?<!\w)(?<!\w'){re.escape(said)}(?!\w)(?!'\w)", turn)
     return None if found else "these words are not in that turn"
 
 
 def check(turn_id: str, words: str, texts: Sequence[str]) -> QuoteCheck:
     why = _why(turn_id, words, texts)
-    # Redact before cutting: a cut number could slip past redact().
     return QuoteCheck(
         turn=redact(turn_id)[:MAX_TURN_ID], words=redact(words)[:MAX_WORDS], ok=why is None, why=why
     )

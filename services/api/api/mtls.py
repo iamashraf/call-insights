@@ -20,7 +20,6 @@ ALLOWED_CLIENTS = frozenset({"rec-controller", "tap-receiver", "insights-worker"
 
 
 class AllowListProtocol(H11Protocol):
-    # uvicorn does not pass the peer certificate to the app, so the check lives on the connection.
     rejected = False
 
     def connection_made(self, transport: asyncio.Transport) -> None:  # type: ignore[override]
@@ -37,7 +36,7 @@ class AllowListProtocol(H11Protocol):
             scope["client_name"] = name
             await app(scope, receive, send)
 
-        self.app = with_name  # this connection only
+        self.app = with_name
 
     def data_received(self, data: bytes) -> None:
         if not self.rejected:

@@ -13,7 +13,6 @@ __all__ = ["Deps", "create_apps"]
 
 
 async def _invalid(_: Request, __: Exception) -> JSONResponse:
-    # The default handler echoes the input, which can be a password or a transcript.
     return JSONResponse({"detail": "invalid request"}, 422)
 
 

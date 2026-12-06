@@ -23,7 +23,6 @@ async def run(
     except library.UnknownScenario:
         raise HTTPException(404, "unknown scenario") from None
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        # Paths and scenario text only, no secrets or PII, so the message is safe to log.
         detail = exc.filename if isinstance(exc, OSError) else type(exc).__name__
         log.error("scenario setup failed: %s %s", type(exc).__name__, detail)
         raise HTTPException(500, "scenario runner is misconfigured") from None

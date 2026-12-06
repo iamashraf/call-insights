@@ -19,7 +19,6 @@ from typing import Any, cast, get_args
 from insights.schemas import Tone
 
 MODEL_NAME = "emotion2vec_plus_base"
-# ModelScope commit and sha256 of every file FunASR reads; nothing else is downloaded.
 REVISION = "a4a780d91424116a2d46330c045336a6f62a66a1"
 FILES = {
     "config.yaml": "50674ec187406b4f1208925594ceaf1f28f16a22333b5f2ac5b3d0cbffdd670e",
@@ -27,7 +26,7 @@ FILES = {
     "model.pt": "60710b5aae1dbe69bdac8920028fb05882d4314fd09031922b4b61ee9e7aadbd",
     "tokens.txt": "654625c18ef0f0583441a3b811c20904f2cf30febb716f32e14810b8e6bb715c",
 }
-LOCK_WAIT_S = 1800.0  # another service's download of the 1.12 GB model.pt; past this, give up
+LOCK_WAIT_S = 1800.0
 _lock = threading.Lock()
 _ready = threading.Event()
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tone")
@@ -36,7 +35,6 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tone")
 def _model_dir() -> str:
     """Download the pinned snapshot and check it. FunASR would only log a failed download."""
     hub = importlib.import_module("modelscope.hub.snapshot_download")
-    # Services sharing the cache volume download one at a time (flock works across containers).
     cache = Path(os.environ.get("MODELSCOPE_CACHE", Path.home() / ".cache" / "modelscope"))
     cache.mkdir(parents=True, exist_ok=True)
     with (cache / f".{MODEL_NAME}.lock").open("a") as lock:
@@ -59,10 +57,8 @@ def _model_dir() -> str:
 
 @lru_cache(maxsize=1)
 def _model() -> Any:
-    # model.pt is a pickle: keep torch's restricted unpickler even if a caller asks otherwise.
     os.environ["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
     funasr = importlib.import_module("funasr")
-    # A local directory skips FunASR's own download.
     return funasr.AutoModel(model=_model_dir(), disable_update=True)
 
 
@@ -98,7 +94,7 @@ def classify(pcm16k: bytes) -> tuple[Tone, float]:
             audio, granularity="utterance", extract_embedding=False, disable_pbar=True
         )[0]
     score, label = max(zip(result["scores"], result["labels"], strict=True))
-    name = label.split("/")[-1]  # labels look like "生气/angry" and "<unk>"
+    name = label.split("/")[-1]
     if name not in get_args(Tone):
         name = "unknown"
     return cast(Tone, name), min(max(float(score), 0.0), 1.0)

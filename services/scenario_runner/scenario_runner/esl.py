@@ -93,7 +93,6 @@ async def _inbound_leg(conn: _Connection, uuid: str, job: str) -> str:
     while True:
         headers, body = await conn.event()
         name = headers.get("Event-Name")
-        # BACKGROUND_JOB reaches every subscriber, so match our own Job-UUID.
         if name == "BACKGROUND_JOB" and headers.get("Job-UUID") == job and body.startswith("-ERR"):
             raise EslError(f"originate failed: {body.strip()}")
         if name == "CHANNEL_ANSWER":
@@ -146,13 +145,12 @@ async def originate_scenario(
             try:
                 if (await conn._next())[0].get("Content-Type") != "auth/request":
                     raise EslError("no auth request")
-                # ESL user with an API allow-list (freeswitch/conf/directory/esl.xml).
                 await conn.command(f"userauth scenario-runner@esl:{password}")
                 await conn.command("event plain CHANNEL_ANSWER BACKGROUND_JOB")
                 try:
                     job = (await conn.command(originate)).get("Job-UUID", "")
                     return await _inbound_leg(conn, uuid, job)
-                except BaseException:  # incl. timeout: do not leave the leg ringing or playing
+                except BaseException:
                     conn.send(f"bgapi uuid_kill {uuid}")
                     with contextlib.suppress(OSError):
                         await writer.drain()

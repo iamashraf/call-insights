@@ -20,15 +20,13 @@ from insights_worker import audio, judge, pipeline, quality
 from insights_worker.trace import TraceLog
 
 log = logging.getLogger(__name__)
-FIRST_TONE_WAIT_S = 300.0  # jobs queued at start wait this long for the first model load
+FIRST_TONE_WAIT_S = 300.0
 _CALL_KEY = re.compile(rf"(\d{{4}}/\d\d/\d\d/({UUID_RE.pattern}))/metadata\.json")
 ATTEMPTS = 5
-QUALITY_WAIT_S = 2.0  # quality runs beside the analysis; publishing waits at most this for it
-REPUBLISH_S = 60.0  # idle time before an undelivered result is sent again
-# Per-call file naming outstanding work; absent when there is none. It holds "writing" (between the two
-# result writes), "publish" (results written, api not told) or how often a job died during analysis.
+QUALITY_WAIT_S = 2.0
+REPUBLISH_S = 60.0
 MARK = ".job"
-MAX_CRASHES = 2  # one death may be a deploy or a full host; after this many the call is not requeued
+MAX_CRASHES = 2
 _OUTSTANDING = ("writing", "publish")
 
 
@@ -73,7 +71,7 @@ class TraceError(Exception):
 
 def _publish_body(result: Insights, prefix: str) -> dict[str, Any]:
     """The PUT /internal/calls/{uuid} body."""
-    findings = cast(Findings, result.findings)  # analyze always sets it
+    findings = cast(Findings, result.findings)
     return {
         "outcome": result.outcome,
         "overall_sentiment": result.caller_sentiment.overall,
@@ -103,7 +101,7 @@ class Worker:
         self.queue: asyncio.Queue[str] = asyncio.Queue()
         self._queued: set[str] = set()
         self._background: set[asyncio.Task[None]] = set()
-        self._pending: dict[str, str] = {}  # uuid to folder: the api has not been told yet
+        self._pending: dict[str, str] = {}
 
     def submit(self, uuid: str) -> None:
         if uuid not in self._queued:
@@ -118,7 +116,7 @@ class Worker:
     def _scan(self) -> list[str]:
         keys = set(self.storage.list(""))
         fresh: list[str] = []
-        crashed: list[str] = []  # last, so a call that kills the worker again does not block the others
+        crashed: list[str] = []
         for key in sorted(keys):
             if not (m := _CALL_KEY.fullmatch(key)):
                 continue
@@ -150,7 +148,6 @@ class Worker:
 
     async def run(self) -> None:
         """One job at a time, so the Mac's GPU is not overloaded."""
-        # In the background: a stalled download must not hold up jobs (they get tone "unknown").
         warming = asyncio.create_task(self._warm())
         first = True
         await self._deliver_pending()
@@ -160,13 +157,13 @@ class Worker:
             except TimeoutError:
                 await self._deliver_pending()
                 continue
-            if first:  # e.g. calls requeued at startup: give the first load a bounded chance
+            if first:
                 first = False
                 if not (await asyncio.wait({warming}, timeout=FIRST_TONE_WAIT_S))[0]:
                     log.warning("tone model still loading after %.0f s; tones are unknown", FIRST_TONE_WAIT_S)
             if warming.done() and not tone.ready():
-                warming = asyncio.create_task(self._warm())  # each job retries a failed load
-            self._queued.discard(uuid)  # a new POST while processing reruns it
+                warming = asyncio.create_task(self._warm())
+            self._queued.discard(uuid)
             try:
                 await self.process(uuid)
             except Exception:
@@ -192,29 +189,27 @@ class Worker:
                 raise FileNotFoundError("no call folder")
             folder = found
             before = await asyncio.to_thread(self._state, folder)
-            # Before the recording is read: this stays behind if the job kills the process.
             await self._mark(folder, str(_crashes(before) + 1))
             meta, baseline = await self._load(uuid, folder)
             prefix = folder
-            # Its own task: a failing or slow measure never fails or holds up the analysis.
             measuring.add(asyncio.create_task(self._quality(uuid, prefix, baseline)))
             result = await pipeline.analyze(meta, baseline, trace)
             body = result.model_dump_json(indent=2).encode()
-            publish = _publish_body(result, prefix)  # before any write: nothing after them may raise
+            publish = _publish_body(result, prefix)
             await self._mark(prefix, "writing")
             writing = True
             await self._write_results(prefix, trace, body)
-        except asyncio.CancelledError:  # a stop, not a crash: run it again without counting it
+        except asyncio.CancelledError:
             if folder and not writing:
                 await self._mark(folder, before if before in _OUTSTANDING else str(_crashes(before)))
             raise
         except Exception as exc:
             log.exception("analysis failed", extra={"call_uuid": uuid})
-            if folder:  # what was outstanding before this run still is
+            if folder:
                 await self._mark(folder, before if before in _OUTSTANDING else None)
                 if before == "publish":
                     self._pending[uuid] = folder
-            if prefix:  # earlier results and their trace stay as they are
+            if prefix:
                 try:
                     await self._write_trace(f"{prefix}/trace-failed.json", trace, "failed")
                 except Exception as e:
@@ -223,11 +218,11 @@ class Worker:
             await self._event("insights_failed", uuid, {"reason": type(exc).__name__})
             return
         await self._mark(prefix, "publish")
-        await self._settle(measuring)  # the UI reloads once, on the event below
+        await self._settle(measuring)
         try:
             await self._publish(uuid, prefix, publish)
         except Exception as exc:
-            if _retryable(exc):  # a rejected result waits for the next start instead
+            if _retryable(exc):
                 self._pending[uuid] = prefix
             raise
         log.info("insights ready in %d ms", result.processing_ms, extra={"call_uuid": uuid})
@@ -242,15 +237,13 @@ class Worker:
             judged = judge.apply(result, verdicts)
             body = judged.model_dump_json(indent=2).encode()
             publish = _publish_body(judged, prefix)
-            # Before the rewrite: a death after it must still send it. Before it, resending is harmless.
             await self._mark(prefix, "publish")
-            # This run's first trace is the one put back if insights.json cannot be rewritten.
             await self._write_results(prefix, trace, body)
             written = True
             await self._publish(uuid, prefix, publish)
-        except Exception as exc:  # the published analysis stands
+        except Exception as exc:
             log.warning("judged result not published: %s", type(exc).__name__, extra={"call_uuid": uuid})
-            if not written:  # the api already has what is on disk
+            if not written:
                 await self._mark(prefix, None)
             elif _retryable(exc):
                 self._pending[uuid] = prefix
@@ -267,7 +260,7 @@ class Worker:
                 await self._deliver(uuid, prefix)
             except Exception as exc:
                 log.warning("result not delivered: %s", type(exc).__name__, extra={"call_uuid": uuid})
-                if _retryable(exc):  # the api is unwell: keep this one, leave the rest for later
+                if _retryable(exc):
                     self._pending[uuid] = prefix
                     return
 
@@ -289,7 +282,6 @@ class Worker:
         try:
             await asyncio.to_thread(self.storage.put, f"{prefix}/insights.json", insights)
         except Exception:
-            # Old results must not sit beside this run's trace.
             try:
                 if previous is None:
                     await asyncio.to_thread(path.unlink, missing_ok=True)
@@ -303,7 +295,6 @@ class Worker:
         try:
             body = trace.build(result).model_dump_json(indent=2).encode()
         except Exception as e:
-            # A pydantic message quotes trace text: log the class only, and drop the chained cause.
             log.error("trace not built: %s", type(e).__name__, extra={"call_uuid": trace.call_uuid})
             raise TraceError from None
         await asyncio.to_thread(self.storage.put, key, body)
@@ -319,7 +310,7 @@ class Worker:
     async def _settle(self, measuring: set[asyncio.Task[None]]) -> None:
         if measuring and not (await asyncio.wait(measuring, timeout=QUALITY_WAIT_S))[0]:
             log.warning("audio quality still running; publishing without it")
-            self._background |= measuring  # keep a reference until it ends
+            self._background |= measuring
             for task in measuring:
                 task.add_done_callback(self._background.discard)
 
@@ -328,7 +319,6 @@ class Worker:
         meta = Metadata.model_validate_json(await asyncio.to_thread(self.storage.get, key))
         if meta.call_uuid != uuid:
             raise ValueError("metadata uuid does not match its folder")
-        # The baseline recording alone triggers analysis; tap audio is never needed.
         recording = f"{prefix}/baseline-stereo.wav"
         size = (await asyncio.to_thread(self.storage.path(recording).stat)).st_size
         if size > audio.MAX_BYTES:

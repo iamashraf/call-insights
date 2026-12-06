@@ -36,14 +36,13 @@ def render_all() -> None:
     for path in sorted(_dirs()[0].glob("*.yaml")):
         try:
             render_scenario(path.stem, force=False)
-        except Exception as exc:  # one bad scenario must not keep the service down
+        except Exception as exc:
             log.error("render of %s failed: %s", path.stem, type(exc).__name__)
 
 
 async def run_scenario(scenario_id: str) -> str:
     async with _render_lock:
         await asyncio.to_thread(render_scenario, scenario_id, force=False)
-    # Where FreeSWITCH mounts the build output (the dialplan plays <this>/<id>/agent.wav).
     playback = os.environ.get("PLAYBACK_DIR", "/scenarios")
     return await esl.originate_scenario(
         scenario_id,

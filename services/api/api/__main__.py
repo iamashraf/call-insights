@@ -32,7 +32,6 @@ def allowed_origins(env: dict[str, str]) -> frozenset[str]:
 
 async def serve(*servers: uvicorn.Server) -> None:
     tasks = [asyncio.create_task(s.serve()) for s in servers]
-    # If either port stops, stop both so the container restarts as a whole.
     await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for server in servers:
         server.should_exit = True
@@ -60,7 +59,7 @@ def main() -> None:
             parse_quality=lambda raw: AudioQuality.model_validate_json(raw).model_dump(mode="json"),
             parse_trace=lambda raw: Trace.model_validate_json(raw).model_dump(mode="json"),
             scorecard_labels={item.id: item.label for item in SCORECARD},
-            redact=redact,  # honours PII_REDACTION itself
+            redact=redact,
             run_scenario=runner(
                 env.get("RUNNER_URL", "https://scenario-runner:8300"),
                 httpx.AsyncClient(verify=client_ctx, timeout=60, trust_env=False),
@@ -73,7 +72,7 @@ def main() -> None:
             allowed_origins=allowed_origins(env),
         )
     )
-    host = "0.0.0.0"  # noqa: S104 - inside the container network; only the ui port is published
+    host = "0.0.0.0"  # noqa: S104
     public_server = uvicorn.Server(
         uvicorn.Config(
             public,

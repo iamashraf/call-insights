@@ -79,9 +79,7 @@ class TapServer:
         self._taps: dict[str, _Tap] = {}
         self._closing: set[asyncio.Task[None]] = set()
         self._expiring: set[asyncio.Task[None]] = set()
-        # one per call: opening, writing and finalizing the same call must not overlap
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-        # not the default executor: live analysis threads must not delay audio files
         self._disk = ThreadPoolExecutor(max_workers=4, thread_name_prefix="tap-disk")
         self._server: Server | None = None
 
@@ -119,10 +117,10 @@ class TapServer:
     async def close(self) -> None:
         if self._server:
             self._server.close()
-        await self._finalize_all()  # first: a slow peer must not use up the container's stop grace
+        await self._finalize_all()
         if self._server:
             await self._server.wait_closed()
-        await self._finalize_all()  # a start that was already in flight
+        await self._finalize_all()
 
     async def _finalize_all(self) -> None:
         await asyncio.gather(*(self._finalize(uuid, False) for uuid in list(self._taps)), *self._expiring)
@@ -165,7 +163,7 @@ class TapServer:
             await ws.close(1008, "protocol error")
         except ConnectionClosed:
             pass
-        except Exception as e:  # disk errors and the like end this tap only
+        except Exception as e:
             log.error("tap failed: %s", type(e).__name__, extra={"call_uuid": uuid})
             await ws.close(1011, "internal error")
         finally:
@@ -176,7 +174,7 @@ class TapServer:
 
     async def _attach(self, start: Start, ws: ServerConnection) -> None:
         uuid = start.call_uuid
-        async with self._lock(uuid):  # waits for a finalize of this call to finish
+        async with self._lock(uuid):
             tap = self._taps.get(uuid)
             if tap:
                 if not start.resumed:
@@ -186,7 +184,6 @@ class TapServer:
                     tap.expiry = None
                 old, tap.ws = tap.ws, ws
                 tap.session.reconnected()
-                # not awaited: a half-open peer must not delay the new connection's audio
                 closing = asyncio.create_task(old.close(1001, "replaced"))
                 self._closing.add(closing)
                 closing.add_done_callback(self._closing.discard)
@@ -220,17 +217,17 @@ class TapServer:
     def _feed(uuid: str, live: LiveCall, offset: int, pcm: bytes) -> None:
         try:
             live.feed(offset, pcm)
-        except Exception as e:  # analysis must never stop audio writing
+        except Exception as e:
             log.debug("live feed failed: %s", type(e).__name__, extra={"call_uuid": uuid})
 
     async def _stream(self, uuid: str, ws: ServerConnection) -> None:
         async for message in ws:
             tap = self._taps.get(uuid)
-            if not tap or tap.ws is not ws:  # finalized or taken over
+            if not tap or tap.ws is not ws:
                 return
             if isinstance(message, bytes):
                 frame = parse_frame(message)
-                async with self._lock(uuid):  # a finalize or takeover must not overlap the write
+                async with self._lock(uuid):
                     if self._taps.get(uuid) is not tap or tap.ws is not ws:
                         return
                     offset = await self._on_disk(partial(tap.session.write, frame))
@@ -255,9 +252,8 @@ class TapServer:
             tap = self._taps.get(uuid)
             if not tap or (ws and tap.ws is not ws):
                 return
-            del self._taps[uuid]  # no more writes: the session now belongs to the disk thread
+            del self._taps[uuid]
             if stop and stop.frames_sent is not None and stop.frames_dropped is not None:
-                # still complete: the stream ended cleanly; frames_missing makes the tap partial
                 tap.session.stopped(stop.frames_sent, stop.frames_dropped)
             if tap.expiry:
                 tap.expiry.cancel()

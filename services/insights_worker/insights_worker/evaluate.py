@@ -33,7 +33,7 @@ class Report:
     turns_ok: int
     turns_total: int
     accuracy: float
-    misses: list[tuple[str, int, SentimentLabel, SentimentLabel]]  # call id, turn index, expected, got
+    misses: list[tuple[str, int, SentimentLabel, SentimentLabel]]
 
 
 def load(path: Path) -> list[EvalCall]:

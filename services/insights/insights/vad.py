@@ -5,12 +5,12 @@ from collections import deque
 from collections.abc import Callable
 
 RATE = 16000
-FRAME_SAMPLES = 512  # Silero's required chunk size at 16 kHz
+FRAME_SAMPLES = 512
 FRAME_BYTES = FRAME_SAMPLES * 2
 FRAME_S = FRAME_SAMPLES / RATE
-_ON, _OFF = 0.5, 0.35  # hysteresis
-_PAD = 6  # frames kept before the first and after the last speech frame (~190 ms)
-_MIN_SPEECH = 8  # frames; shorter bursts are noise (~250 ms)
+_ON, _OFF = 0.5, 0.35
+_PAD = 6
+_MIN_SPEECH = 8
 
 SpeechProb = Callable[[bytes], float]
 
@@ -19,7 +19,7 @@ def _silero() -> SpeechProb:
     silero = importlib.import_module("silero_vad")
     torch = importlib.import_module("torch")
     np = importlib.import_module("numpy")
-    model = silero.load_silero_vad()  # stateful: one instance per audio stream
+    model = silero.load_silero_vad()
 
     def prob(frame: bytes) -> float:
         audio = np.frombuffer(frame, dtype=np.int16).astype(np.float32) / 32768.0

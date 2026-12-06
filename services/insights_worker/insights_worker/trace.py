@@ -17,9 +17,9 @@ from insights.schemas import (
     TraceRecord,
 )
 
-_MAX_ITEMS = 200  # list items inside `parsed`
-_MAX_KEYS = 1000  # nested dict keys, e.g. one score per turn; more turns than the context holds
-_MAX_PARSED_KEYS = 50  # top level of `parsed`, the schema bound
+_MAX_ITEMS = 200
+_MAX_KEYS = 1000
+_MAX_PARSED_KEYS = 50
 
 
 def _clean(value: Any, limit: int = MAX_TRACE_TEXT) -> Any:

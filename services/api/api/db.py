@@ -28,14 +28,13 @@ class Call(SQLModel, table=True):
     summary_short: str | None = None
     storage_prefix: str
     summary: str | None = None
-    # New columns must be nullable: _add_missing_columns adds them to old files.
     analysis_version: int | None = None
     reason_category: str | None = None
     reason_evidence: str | None = None
     outcome_evidence: str | None = None
     needs_review: bool | None = None
-    review_reasons: str | None = None  # JSON list
-    scorecard: str | None = None  # JSON {id: {answer, evidence}}
+    review_reasons: str | None = None
+    scorecard: str | None = None
     trajectory: str | None = None
 
 
@@ -56,7 +55,6 @@ class Turn(SQLModel, table=True):
 Prefix = Callable[[str, datetime], str]
 
 
-# shortcut: synchronous SQLite on the event loop; move to a thread if the api ever serves many users.
 class Store:
     def __init__(self, url: str, call_prefix: Prefix) -> None:
         self.engine = create_engine(url, connect_args={"check_same_thread": False})
@@ -89,9 +87,7 @@ class Store:
         if where.outcome is not None:
             query = query.where(Call.outcome == where.outcome)
         if where.day is not None:
-            # started_at is a UTC "...Z" string, so its first ten characters are the UTC day.
             query = query.where(func.substr(Call.started_at, 1, 10) == where.day.isoformat())
-            # Only the calls the day chart counts (see dashboard.build).
             query = query.where(Call.analysis_version == 2, col(Call.overall_sentiment).is_not(None))
         if where.scorecard_missed is not None:
             path = f'$."{where.scorecard_missed}".answer'
@@ -138,7 +134,6 @@ class Store:
                 case m.InsightsReadyEvent():
                     call.status = "ready"
                 case m.InsightsFailedEvent():
-                    # A failed rerun leaves the earlier results in place.
                     if call.status != "ready":
                         call.status = "failed"
                 case m.SummaryUpdatedEvent(data=d):
@@ -148,7 +143,6 @@ class Store:
                     turn = s.get(Turn, key) or Turn(
                         call_uuid=key[0], turn_id=key[1], t=d.t, end=d.end, speaker=d.speaker, text=d.text
                     )
-                    # A redelivery keeps its scores; other words under the same id do not inherit them.
                     if (turn.speaker, turn.text) != (d.speaker, d.text):
                         turn.sentiment = turn.label = turn.tone = turn.tone_conf = None
                     turn.t, turn.end, turn.speaker, turn.text = d.t, d.end, d.speaker, d.text
@@ -175,14 +169,13 @@ class Store:
                     call.source, call.caller, call.callee = meta.source, meta.caller, meta.callee
                     call.started_at, call.duration = m.iso(meta.started_at), meta.duration_s
                 except ValidationError:
-                    pass  # the results are still worth keeping
+                    pass
             call.storage_prefix = prefix
             call.status = "ready"
             call.outcome = result.outcome
             call.overall_sentiment = result.overall_sentiment
             call.dominant_tone = result.dominant_tone
             call.summary_short = result.summary_short
-            # Every field every time: a rerun must not leave an earlier run's values behind.
             call.analysis_version = result.analysis_version
             call.reason_category = result.reason_category
             call.reason_evidence = result.reason_evidence

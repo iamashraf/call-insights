@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 SUBPROTOCOL = "audio-tap.v1"
-PCM_BYTES = 1280  # 16000 / 50 * 2 channels * 2 bytes
+PCM_BYTES = 1280
 _HEADER = struct.Struct(">BBHIQ")
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _FORMAT = {"encoding": "L16", "rate": 16000, "channels": 2, "layout": ["caller", "agent"], "frame_ms": 20}
@@ -28,7 +28,7 @@ class Frame:
 @dataclass(frozen=True)
 class Start:
     call_uuid: str
-    call_started_at: datetime  # UTC; selects the call folder
+    call_started_at: datetime
     resumed: bool
     last_seq: int | None
 
@@ -41,7 +41,7 @@ class TapEvent:
 
 @dataclass(frozen=True)
 class Stop:
-    frames_sent: int | None  # None: absent or invalid
+    frames_sent: int | None
     frames_dropped: int | None
 
 
@@ -93,7 +93,7 @@ def _parse_event(msg: dict[str, object]) -> TapEvent | None:
     if not isinstance(event, str) or event not in _EVENTS:
         return None
     if type(ts_ms) is not int or not 0 <= ts_ms < 2**63:
-        if event in ("pause", "resume"):  # the timeline depends on it
+        if event in ("pause", "resume"):
             raise ProtocolError("bad ts_ms")
         ts_ms = 0
     return TapEvent(event, ts_ms)
@@ -108,7 +108,7 @@ def _parse_start(msg: dict[str, object]) -> Start:
         raise ProtocolError("unsupported tap name")
     if not isinstance(uuid, str) or not UUID_RE.fullmatch(uuid):
         raise ProtocolError("bad call_uuid")
-    fmt = msg.get("format")  # unknown members are ignored
+    fmt = msg.get("format")
     if not isinstance(fmt, dict) or any(fmt.get(key) != value for key, value in _FORMAT.items()):
         raise ProtocolError("unsupported format")
     if not isinstance(resumed, bool):
@@ -120,7 +120,6 @@ def _parse_start(msg: dict[str, object]) -> Start:
     tap_started = _time(msg.get("started_at"))
     if tap_started is None:
         raise ProtocolError("bad started_at")
-    # rec-controller passes the call start so both services pick the same UTC date folder.
     call_started = _time(metadata.get("call_started_at"))
     if call_started is None or abs(call_started - tap_started) > timedelta(days=1):
         call_started = tap_started

@@ -16,7 +16,6 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 COOKIE = "__Host-session"
 IDLE_S = 15 * 60
 ABSOLUTE_S = 12 * 3600
-# Per client address, and for everyone together: addresses can be made up by whoever reaches the port.
 ATTEMPTS, GLOBAL_ATTEMPTS, WINDOW_S = 5, 30, 60
 MAX_BODY = 64 * 1024
 
@@ -29,7 +28,6 @@ class _Session:
     seen: float
 
 
-# shortcut: sessions and rate limits live in memory (one api process); a restart logs the user out.
 class Auth:
     def __init__(self, password: str, session_key: bytes, clock: Clock) -> None:
         self.hasher = PasswordHasher()
@@ -37,7 +35,6 @@ class Auth:
         self.key = session_key
         self.clock = clock
         self.sessions: dict[str, _Session] = {}
-        # (time, client), oldest first; never longer than GLOBAL_ATTEMPTS.
         self.attempts: deque[tuple[float, str]] = deque()
 
     def allow_attempt(self, client: str) -> bool:

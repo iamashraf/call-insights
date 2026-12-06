@@ -13,12 +13,10 @@ log = logging.getLogger(__name__)
 
 MAX_HEADERS = 64
 MAX_BODY = 1024 * 1024
-IDLE_S = 15.0  # silence before a probe, and then the wait for anything back
-# An allowed command (esl-filter, directory/esl.xml) that changes nothing; no channel has this uuid.
+IDLE_S = 15.0
 PROBE = "bgapi uuid_exists 00000000-0000-0000-0000-000000000000"
 
 _TAP_EVENTS = ("connect", "connect_failed", "disconnect", "reconnect", "overrun", "server_message", "stopped")
-# Custom subclasses are matched exactly (no wildcard), and every token after CUSTOM is one: keep it last.
 SUBSCRIBE = "event json CHANNEL_ANSWER RECORD_STOP CHANNEL_HANGUP_COMPLETE BACKGROUND_JOB CUSTOM " + " ".join(
     f"audio_tap::{name}" for name in _TAP_EVENTS
 )
@@ -75,7 +73,6 @@ async def login(reader: asyncio.StreamReader, writer: Writer, password: str) -> 
     headers, _ = await read_message(reader)
     if headers.get("Content-Type") != "auth/request":
         raise EslError("no auth request (connection refused by ACL?)")
-    # ESL user with an API and event allow-list (freeswitch/conf/directory/esl.xml).
     await _command(reader, writer, f"userauth {ESL_USER}:{password}")
     await _command(reader, writer, SUBSCRIBE)
 
@@ -84,7 +81,7 @@ async def _read_or_probe(
     reader: asyncio.StreamReader, writer: Writer, idle_s: float
 ) -> tuple[dict[str, str], bytes]:
     """A peer can vanish without closing the socket, so silence is probed before it is trusted."""
-    read = asyncio.create_task(read_message(reader))  # never cancelled midway unless we give up
+    read = asyncio.create_task(read_message(reader))
     try:
         done, _ = await asyncio.wait({read}, timeout=idle_s)
         if not done:

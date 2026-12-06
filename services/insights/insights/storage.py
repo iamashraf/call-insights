@@ -80,7 +80,6 @@ class LocalStorage:
     def get(self, key: str) -> bytes:
         """Regular files only: other services write this volume, and a FIFO would block the reader."""
 
-        # shortcut: only the last component is checked for a symlink; path() keeps the others in the root.
         def opener(path: str, flags: int) -> int:
             return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 

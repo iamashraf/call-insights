@@ -32,7 +32,7 @@ def build(env: Mapping[str, str], secrets: Path) -> tuple[TapServer, LiveAnalyze
         clients.transcribe,
         tone.classify_async,
         clients.chat_json,
-        redact,  # honours PII_REDACTION itself
+        redact,
         EventPoster(api),
         max_calls=int(env.get("LIVE_MAX_CALLS", "2")),
     )
@@ -48,7 +48,7 @@ def build(env: Mapping[str, str], secrets: Path) -> tuple[TapServer, LiveAnalyze
 async def _warm_tone() -> None:
     try:
         await tone.warm()
-    except Exception as e:  # live scoring then fails per turn; audio and transcripts go on
+    except Exception as e:
         logging.getLogger(__name__).error("tone model warm-up failed: %s", type(e).__name__)
 
 
@@ -58,13 +58,13 @@ async def main() -> None:
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-    await tap.recover(Path(environ.get("DATA_DIR", "/data/calls")))  # before any new tap
+    await tap.recover(Path(environ.get("DATA_DIR", "/data/calls")))
     await tap.serve(None, PORT, ssl_context)
     logging.getLogger(__name__).info("listening on %d", PORT)
-    warming = asyncio.create_task(_warm_tone())  # after serve: audio never waits on the model
+    warming = asyncio.create_task(_warm_tone())
     await stop.wait()
     warming.cancel()
-    await tap.close()  # audio first
+    await tap.close()
     try:
         async with asyncio.timeout(5):
             await analyzer.close()

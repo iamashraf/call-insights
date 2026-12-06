@@ -25,10 +25,10 @@ class Deps:
     storage: Storage
     call_prefix: Callable[[str, datetime], str]
     parse_insights: Callable[[bytes], dict[str, Any]]
-    parse_rtp: Callable[[bytes], dict[str, Any]]  # rtp-<leg>.json
-    parse_quality: Callable[[bytes], dict[str, Any]]  # quality.json
-    parse_trace: Callable[[bytes], dict[str, Any]]  # trace.json, trace-failed.json
-    scorecard_labels: dict[str, str]  # item id to label, in display order
+    parse_rtp: Callable[[bytes], dict[str, Any]]
+    parse_quality: Callable[[bytes], dict[str, Any]]
+    parse_trace: Callable[[bytes], dict[str, Any]]
+    scorecard_labels: dict[str, str]
     redact: Callable[[str], str]
     run_scenario: Callable[[str], Awaitable[str]]
     scenarios_dir: Path

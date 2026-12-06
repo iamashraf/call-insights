@@ -63,13 +63,13 @@ class EslLink:
                 await esl.login(reader, writer, self._password)
             self._writer = writer
             log.info("ESL connected")
-            if on_connect:  # a task: it needs the replies this loop reads
+            if on_connect:
                 connected = asyncio.create_task(on_connect())
                 connected.add_done_callback(_log_failure)
             async for event in esl.events(reader, writer, self._idle_s):
                 try:
                     await handle(event)
-                except Exception as e:  # one bad event must not drop the connection
+                except Exception as e:
                     log.error("event handling failed: %s", type(e).__name__)
         finally:
             if connected:
