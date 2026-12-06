@@ -1,4 +1,4 @@
-"""Call-folder storage behind a small interface (phase 8 adds an S3 implementation)."""
+"""Call-folder storage behind a small interface."""
 
 import io
 import os

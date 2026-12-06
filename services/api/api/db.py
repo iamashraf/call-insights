@@ -28,7 +28,7 @@ class Call(SQLModel, table=True):
     summary_short: str | None = None
     storage_prefix: str
     summary: str | None = None
-    # Added after v0.1. New columns must be nullable: _add_missing_columns adds them to old files.
+    # New columns must be nullable: _add_missing_columns adds them to old files.
     analysis_version: int | None = None
     reason_category: str | None = None
     reason_evidence: str | None = None

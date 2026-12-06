@@ -1,4 +1,4 @@
-"""Post-call analysis (spec B.6.5): ASR, redaction, tone, seven model steps, derived numbers."""
+"""Post-call analysis: ASR, redaction, tone, seven model steps, derived numbers."""
 
 import asyncio
 import logging

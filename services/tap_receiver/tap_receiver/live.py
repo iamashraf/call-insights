@@ -1,4 +1,4 @@
-"""Live pipeline (spec B.6.6): VAD -> transcript -> tone + sentiment -> running summary.
+"""Live pipeline: VAD -> transcript -> tone + sentiment -> running summary.
 
 Best effort by design: bounded queues, a cap on concurrent calls, and nothing here can block audio writing.
 """

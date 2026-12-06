@@ -192,7 +192,6 @@ def _needed(given: list[ModelQuote]) -> Needed:
     return [(q.turn, q.words) for q in given] or [("", "")]
 
 
-# Sentiment
 def _sentiment_schema(n: int) -> type[BaseModel]:
     # One required property per turn, so structured output cannot skip or invent turns.
     scores = create_model("TurnSentiment", __base__=_Reply, **{f"t{i}": (Score, ...) for i in range(n)})  # type: ignore[call-overload]
@@ -223,7 +222,6 @@ async def sentiment(transcript: list[dict[str, str]], log: TraceLog) -> list[flo
     return [getattr(scores, f"t{i}") for i in range(len(transcript))]
 
 
-# Summary
 class SummaryReply(_Reply):
     summary: str = Field(min_length=1)
 
@@ -236,7 +234,6 @@ async def summary(transcript: list[dict[str, str]], log: TraceLog) -> str | None
     return _cap(reply.summary, MAX_NOTE) if reply else None
 
 
-# Reason
 class ReasonReply(_Reply):
     category: ReasonCategory
     text: str = Field(min_length=1)
@@ -258,7 +255,6 @@ async def reason(transcript: list[dict[str, str]], texts: list[str], log: TraceL
     return ReasonFinding(evidence=evidence, quotes=kept, category=reply.category, text=text)
 
 
-# Outcome
 class OutcomeReply(_Reply):
     outcome: Outcome
     quotes: list[ModelQuote]
@@ -291,7 +287,6 @@ async def outcome(transcript: list[dict[str, str]], texts: list[str], log: Trace
     return OutcomeFinding(evidence=evidence, quotes=kept, value=reply.outcome)
 
 
-# Next steps
 class _NextStep(BaseModel):
     text: str
     quotes: list[ModelQuote]
@@ -323,7 +318,6 @@ async def next_steps(
     ]
 
 
-# Key moments
 class _Moment(BaseModel):
     type: MomentType
     note: str
@@ -363,7 +357,6 @@ async def key_moments(
     return found
 
 
-# Scorecard
 class _Score(BaseModel):
     answer: Answer
     quotes: list[ModelQuote]

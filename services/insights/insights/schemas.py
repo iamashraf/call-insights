@@ -1,4 +1,4 @@
-"""JSON objects shared between services (docs/CONTRACTS.md, spec B.6.5 and B.6.8)."""
+"""JSON objects shared between services (docs/CONTRACTS.md)."""
 
 from typing import Annotated, Any, Literal
 
