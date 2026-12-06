@@ -204,6 +204,7 @@ def test_resume_after_disconnect(storage: LocalStorage) -> None:
             "reconnects": 1,
             "gaps": [{"at_ms": 40, "len_ms": 40}],
             "complete": True,
+            "next_seq": 5,
         }
 
     run(storage, scenario, resume_grace=5)
@@ -499,29 +500,39 @@ def stop(sent: object, dropped: object, reason: str = "hangup") -> str:
     return json.dumps({"type": "stop", "reason": reason, "frames_sent": sent, "frames_dropped": dropped})
 
 
-@pytest.mark.parametrize(
-    ("seqs", "sent", "dropped", "missing", "gaps"),
-    [
-        # Each captured frame gets a seq and is either sent or dropped (mod_audio_tap tap_buffer.c:78,
-        # tap_ws.c:1105,1123). So 15 + 5 seqs existed: 10..14 were sent and never arrived, 15..19 dropped.
-        (range(10), 15, 5, 10, [{"at_ms": 200, "len_ms": 200}]),
-        (range(10), 10, 5, 5, [{"at_ms": 200, "len_ms": 100}]),  # 1 s drain at stop left 5 queued
-    ],
-)
-def test_stop_with_a_lost_tail_counts_it_as_missing(
-    storage: LocalStorage, seqs: range, sent: int, dropped: int, missing: int, gaps: list[dict[str, int]]
-) -> None:
+def test_stop_with_a_lost_tail_counts_it_as_missing(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
             await ws.send(start_msg())
-            await send(ws, *seqs)
-            await ws.send(stop(sent, dropped))
+            await send(ws, *range(10))
+            await ws.send(stop(10, 5))  # the 1 s drain at stop left 5 queued
             await until(lambda: done(storage))
         assert frames_in_wav(storage) == 10
-        expected = {"frames_received": 10, "frames_missing": missing, "gaps": gaps, "complete": True}
-        assert stats(storage) | expected == stats(storage)
+        expected = {"frames_received": 10, "frames_missing": 5, "gaps": [{"at_ms": 200, "len_ms": 100}]}
+        assert stats(storage) | expected | {"complete": True} == stats(storage)
 
     run(storage, scenario)
+
+
+def test_frames_lost_on_a_dead_connection_count_at_a_stop_with_no_frames(storage: LocalStorage) -> None:
+    async def scenario(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, *range(10))
+        part = storage.path(f"{PREFIX}/.tap-stereo.wav.part")
+        await until(
+            lambda: part.is_file() and part.stat().st_size == 44 + 10 * 1280
+        )  # a takeover drops unread frames
+        # the module wrote 10..14 to the dead connection; 15..19 were still queued at stop
+        async with dial() as ws:
+            await ws.send(start_msg(resumed=True, last_seq=14))
+            await ws.send(stop(15, 5))
+            await until(lambda: done(storage))
+        assert frames_in_wav(storage) == 10
+        expected = {"frames_received": 10, "frames_missing": 10, "gaps": [{"at_ms": 200, "len_ms": 200}]}
+        assert stats(storage) | expected | {"reconnects": 1, "complete": True} == stats(storage)
+
+    run(storage, scenario, resume_grace=5)
 
 
 @pytest.mark.parametrize(
@@ -571,6 +582,8 @@ def test_gap_flag_frames_are_accepted(storage: LocalStorage) -> None:
             await ws.send(start_msg())
             await send(ws, 0)
             await ws.send(frame(5, flags=1))  # after an overrun
+        part = storage.path(f"{PREFIX}/.tap-stereo.wav.part")
+        await until(lambda: part.is_file() and part.stat().st_size == 44 + 6 * 1280)  # before takeover
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=5))
             await ws.send(frame(6, flags=1))  # first frame after a reconnect
@@ -646,14 +659,12 @@ def test_sip_hold_time_is_absent_from_the_tap(storage: LocalStorage) -> None:
     run(storage, scenario)
 
 
-@pytest.mark.xfail(
-    raises=AssertionError, strict=True, reason="paused time after a late reopen counts as loss"
-)
 def test_resume_replayed_after_grace_is_not_loss(storage: LocalStorage) -> None:
-    """Known wrong today, unreachable while esl-filter blocks pause.
+    """Unreachable while esl-filter blocks pause.
 
-    The reopened session has no pause, so the replayed resume is ignored and the paused 60 s are
-    taken from ts_ms as about 3000 lost frames (session.py _trust_ts).
+    The reopened session has no pause, so the replayed resume is ignored. The saved next_seq shows
+    no seq hole, so the 60 s ts jump is silence, not loss. Stats without next_seq (older files, or
+    after a crash) still take it from ts_ms as about 3000 lost frames.
     """
 
     async def scenario(dial: Dial, tap: TapServer) -> None:
@@ -671,6 +682,25 @@ def test_resume_replayed_after_grace_is_not_loss(storage: LocalStorage) -> None:
         assert stats(storage)["frames_missing"] == 0
 
     run(storage, scenario)
+
+
+def test_receiver_restart_then_stop_with_no_frame_counts_the_lost_frames(storage: LocalStorage) -> None:
+    async def before(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg())
+            await send(ws, *range(5))
+            await asyncio.sleep(0.1)
+            await tap.close()
+
+    async def after(dial: Dial, tap: TapServer) -> None:
+        async with dial() as ws:
+            await ws.send(start_msg(resumed=True, last_seq=7))  # 5..7 went to the dying receiver
+            await ws.send(stop(8, 0))
+            await until(lambda: stats(storage)["complete"] is True)
+
+    run(storage, before)
+    run(storage, after)
+    assert stats(storage) | {"frames_received": 5, "frames_missing": 3, "reconnects": 1} == stats(storage)
 
 
 def test_receiver_restart_mid_call(storage: LocalStorage) -> None:
@@ -700,4 +730,5 @@ def test_receiver_restart_mid_call(storage: LocalStorage) -> None:
         "reconnects": 1,
         "gaps": [{"at_ms": 100, "len_ms": 60}],
         "complete": True,
+        "next_seq": 10,
     }

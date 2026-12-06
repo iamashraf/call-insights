@@ -40,6 +40,7 @@ def test_writes_wav_and_stats(storage: LocalStorage) -> None:
         "reconnects": 0,
         "gaps": [],
         "complete": True,
+        "next_seq": 50,
     }
 
 
@@ -99,6 +100,7 @@ def test_reopen_after_finalize_appends(storage: LocalStorage) -> None:
         "reconnects": 1,
         "gaps": [{"at_ms": 40, "len_ms": 20}],
         "complete": True,
+        "next_seq": 4,
     }
 
 
@@ -335,3 +337,49 @@ def test_reopen_counts_loss_even_when_last_seq_is_ahead_of_the_file(storage: Loc
     assert stats(storage)["frames_missing"] == 4
     assert stats(storage)["gaps"] == [{"at_ms": 40, "len_ms": 80}]
     assert read_wav(storage)[0] == 8 * 320
+
+
+@pytest.mark.parametrize(
+    ("sent", "dropped", "missing"),
+    [
+        (15, 5, 10),  # 20 seqs existed, 10 arrived
+        (10, 5, 5),
+        (10, 0, 0),
+        (2, 0, 0),  # fewer than arrived: nothing to add
+    ],
+)
+def test_stop_counts_the_tail_from_the_seq_count(
+    storage: LocalStorage, sent: int, dropped: int, missing: int
+) -> None:
+    s = CallSession(storage, PREFIX)
+    for i in range(10):
+        feed(s, i)
+    s.stopped(sent, dropped)
+    s.finalize(complete=True)
+    assert stats(storage)["frames_missing"] == missing
+
+
+def test_restart_then_stop_with_no_frame_counts_what_the_old_receiver_lost(storage: LocalStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    for i in range(5):
+        feed(s, i)
+    s.finalize(complete=False)  # the receiver stops; frames 5..7 reach no one
+    again = CallSession(storage, PREFIX, resumed=True, last_seq=7)
+    again.stopped(8, 0)
+    again.finalize(complete=True)
+    assert stats(storage)["frames_missing"] == 3
+    assert stats(storage)["gaps"] == [{"at_ms": 100, "len_ms": 60}]
+
+
+def test_stats_without_next_seq_still_reopen(storage: LocalStorage) -> None:
+    s = CallSession(storage, PREFIX)
+    feed(s, 0)
+    feed(s, 1)
+    s.finalize(complete=False)
+    old = stats(storage)
+    del old["next_seq"]  # written before next_seq existed
+    storage.put(f"{PREFIX}/tap-stats.json", json.dumps(old).encode())
+    again = CallSession(storage, PREFIX, resumed=True, last_seq=5)
+    feed(again, 6)  # loss taken from ts_ms, as before
+    again.finalize(complete=True)
+    assert stats(storage)["frames_missing"] == 4

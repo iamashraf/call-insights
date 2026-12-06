@@ -101,6 +101,7 @@ class TapStats(_Model):
     reconnects: Count
     gaps: list[Gap]
     complete: bool
+    next_seq: Count | None = None  # absent in older files; null after a crash
 
 
 class Turn(_Model):

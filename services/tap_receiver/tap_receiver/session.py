@@ -70,14 +70,18 @@ def _publish(part: Path) -> bool:
     return durable
 
 
-def _read_stats(storage: Storage, prefix: str) -> tuple[int, int, int, list[dict[str, int]]] | None:
+def _read_stats(
+    storage: Storage, prefix: str
+) -> tuple[int, int, int, list[dict[str, int]], int | None] | None:
     try:
         stats = json.loads(storage.path(f"{prefix}/tap-stats.json").read_bytes())
+        next_seq = stats.get("next_seq")  # absent in files written before it existed
         return (
             int(stats["frames_received"]),
             int(stats["frames_missing"]),
             int(stats["reconnects"]),
             list(stats["gaps"]),
+            next_seq if type(next_seq) is int and 0 <= next_seq <= 2**32 else None,
         )
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -91,6 +95,7 @@ def _put_stats(
     reconnects: int,
     gaps: list[dict[str, int]],
     complete: bool,
+    next_seq: int | None,
 ) -> None:
     stats = {
         "frames_received": received,
@@ -98,6 +103,7 @@ def _put_stats(
         "reconnects": reconnects,
         "gaps": gaps,
         "complete": complete,
+        "next_seq": next_seq,
     }
     storage.put(f"{prefix}/tap-stats.json", json.dumps(stats).encode())
 
@@ -113,9 +119,10 @@ def recover(storage: Storage, prefix: str) -> None:
         part.unlink()  # nothing in it; keep whatever was published before
         return
     _publish(part)
-    received, missing, reconnects, gaps = _read_stats(storage, prefix) or (0, 0, 0, [])
-    # the counters died with the process: frames_received then includes any silence
-    _put_stats(storage, prefix, max(received, samples // 320), missing, reconnects, gaps, False)
+    received, missing, reconnects, gaps, _ = _read_stats(storage, prefix) or (0, 0, 0, [], None)
+    # the counters died with the process: frames_received then includes any silence, and the
+    # seq the audio reached is unknown, so the next resume takes its loss from ts_ms
+    _put_stats(storage, prefix, max(received, samples // 320), missing, reconnects, gaps, False, None)
     log.warning("recovered tap audio", extra={"call_uuid": prefix.rsplit("/", 1)[-1]})
 
 
@@ -136,17 +143,21 @@ class CallSession:
         # a resumed tap may have run on for a long time that we never saw
         self._first_may_jump = resumed
         self._pause: tuple[int, int | None] | None = None  # (from, to) in ts_ms, until audio passes it
+        self._saved_seq: int | None = None  # next_seq of the audio saved before this opening
         self._part.parent.mkdir(parents=True, exist_ok=True)
         recover(storage, prefix)
         continued = self._wav_path.is_file() and self._reload()
         if not continued:
             _create(self._part)
         self._file = self._part.open("r+b")
-        # the client's last_seq may be ahead of what reached the disk, so the first frame after
-        # reopening takes its loss from ts_ms against the file
-        self._trust_ts = resumed and continued
+        # the client's last_seq may be ahead of what reached the disk. With the saved next_seq, seq
+        # holes count that loss, also at a stop with no frame; without it the first frame after
+        # reopening takes its loss from ts_ms against the file.
+        self._trust_ts = resumed and continued and self._saved_seq is None
         if resumed:
             self.next_seq = 0 if last_seq is None else last_seq + 1
+            if continued and self._saved_seq is not None:
+                self.next_seq = self._saved_seq
             if not continued:
                 self._lost(self.next_seq * FRAME_MS, self.next_seq)
         elif continued:  # a new tap on a call that already has audio: append to it
@@ -177,7 +188,7 @@ class CallSession:
         os.replace(copy, self._part)
         stats = _read_stats(self._storage, self._prefix)
         if stats:
-            self.received, self.missing, self.reconnects, self.gaps = stats
+            self.received, self.missing, self.reconnects, self.gaps, self._saved_seq = stats
         return True
 
     def reconnected(self) -> None:
@@ -272,4 +283,5 @@ class CallSession:
                 self.reconnects,
                 self.gaps,
                 complete and durable,
+                self.next_seq,
             )
