@@ -1,8 +1,3 @@
-# Call Insights stack. Run through the Makefile (`make up`), which sets
-# PODMAN_COMPOSE_PROVIDER=podman-compose: the docker-compose provider rejects
-# external (podman) secrets. Secret `mode` is a quoted octal string because
-# podman-compose passes it to podman as text.
-# Secrets come from pki/dev-ca.sh and scripts/secrets.sh (podman secrets named call_insights_*).
 name: call-insights
 
 x-hardening: &hardening
@@ -12,9 +7,7 @@ x-hardening: &hardening
   tmpfs: [/tmp]
   restart: unless-stopped
 
-# Shared by the clients and esl-filter, which checks the exact values they send.
 x-tap-url: &tap-url wss://tap-receiver:9300/tap
-# Where FreeSWITCH sees the rendered scenario audio (its scenarios-build mount).
 x-playback-dir: &playback-dir /scenarios
 
 x-py-env: &py-env
@@ -35,7 +28,6 @@ x-py-env: &py-env
   LIVE_MAX_CALLS: ${LIVE_MAX_CALLS:-2}
   PII_REDACTION: ${PII_REDACTION:-on}
 
-# Python services all run as 10001:10001 and share calls-data.
 x-py: &py
   <<: *hardening
   user: "10001:10001"
@@ -46,12 +38,10 @@ services:
     <<: *hardening
     build: ./kamailio
     image: localhost/call-insights-kamailio
-    # Fixed internal addresses keep SIP between Kamailio and FreeSWITCH on the internal
-    # network (both are also on edge, where name lookups could return the other address).
     networks:
       internal: {ipv4_address: 172.31.250.5}
     user: "10003:10003"
-    tmpfs: [/tmp, "/run/kamailio:U,mode=0700"]   # U: owned by the container user
+    tmpfs: [/tmp, "/run/kamailio:U,mode=0700"]
     environment:
       HOST_LAN_IP: ${HOST_LAN_IP:?set HOST_LAN_IP in .env}
     ports: ["5061:5061/tcp"]
@@ -67,7 +57,7 @@ services:
     build:
       context: ./freeswitch
       additional_contexts:
-        audiotap: ./build/mod_audio_tap   # the pinned commit, exported by `make module-src`
+        audiotap: ./build/mod_audio_tap
       args:
         AUDIO_TAP: ${AUDIO_TAP:-off}
     image: localhost/call-insights-freeswitch
@@ -75,8 +65,7 @@ services:
       internal: {ipv4_address: 172.31.250.10}
       edge: {}
     extra_hosts: ["kamailio:172.31.250.5"]
-    stdin_open: true   # FreeSWITCH runs with -c (console logging); keep stdin open so it never sees EOF
-    # Own UID, shared group 10001 so the Python services can read and move recordings.
+    stdin_open: true
     user: "10002:10001"
     tmpfs: [/tmp, "/run/freeswitch:U,mode=0700"]
     environment:
@@ -94,9 +83,6 @@ services:
       - {source: call_insights_esl_password_scenario-runner, target: esl_password_scenario-runner, uid: "10002", gid: "10001", mode: "0400"}
       - {source: call_insights_audio_tap_token, target: audio_tap_token, uid: "10002", gid: "10001", mode: "0400"}
 
-  # ESL path: ghostunnel (mTLS, one front port per client) -> esl-filter (exact command
-  # allow-list per client) -> FreeSWITCH ESL on 127.0.0.1:8021. All three share FreeSWITCH's
-  # network namespace, so ESL and the filter ports are on loopback only.
   esl-filter:
     <<: *hardening
     build: ./freeswitch/esl-filter
@@ -149,7 +135,7 @@ services:
 
   rec-controller:
     <<: *py
-    init: true   # python as PID 1 would ignore SIGTERM
+    init: true
     build: {context: ., dockerfile: services/rec_controller/Containerfile}
     image: localhost/call-insights-rec-controller
     networks: [internal]
@@ -197,7 +183,6 @@ services:
     build: {context: ., dockerfile: services/api/Containerfile}
     image: localhost/call-insights-api
     networks: [internal]
-    # api reads the scenario YAML; UI_ORIGIN, API_DB and SECRETS_DIR keep their defaults.
     volumes: [calls-data:/data/calls, "./scenarios:/scenarios:ro,z"]
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
@@ -211,7 +196,6 @@ services:
     build: {context: ., dockerfile: services/scenario_runner/Containerfile}
     image: localhost/call-insights-scenario-runner
     networks: [internal]
-    # YAML from the repo; rendered WAVs go to the volume FreeSWITCH mounts at /scenarios.
     volumes: ["./scenarios:/scenarios:ro,z", scenarios-build:/scenarios-build]
     environment:
       <<: *py-env
@@ -224,14 +208,13 @@ services:
       - {source: call_insights_tls_key_scenario-runner, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_esl_password_scenario-runner, target: esl_password, uid: "10001", gid: "10001", mode: "0400"}
 
-  # nginx serving the built UI and proxying /api to api:8000 (verifies the api cert).
   ui:
     <<: *hardening
     build: {context: ., dockerfile: nginx/Containerfile}
     image: localhost/call-insights-ui
     networks: [internal]
     user: "10005:10005"
-    ports: ["127.0.0.1:8443:8443/tcp"] # this machine only
+    ports: ["127.0.0.1:8443:8443/tcp"]
     secrets:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10005", gid: "10005", mode: "0400"}
       - {source: call_insights_tls_crt_ui, target: tls.crt, uid: "10005", gid: "10005", mode: "0400"}
@@ -264,12 +247,6 @@ services:
       - {source: call_insights_tls_crt_scenario-runner, target: scenario-runner.crt, uid: "10004", gid: "10004", mode: "0400"}
       - {source: call_insights_tls_key_scenario-runner, target: scenario-runner.key, uid: "10004", gid: "10004", mode: "0400"}
 
-# internal: no route out of the podman network, so no host.containers.internal either.
-# Published ports work on internal-only networks, so kamailio and ui stay internal.
-# edge: freeswitch (sends RTP to softphones on the LAN) and the services that need the Mac
-# (tap-receiver, insights-worker: host proxy, model download). podman forwards
-# host.containers.internal to the Mac's loopback, so edge containers can also reach Ollama
-# and whisper-server directly; scripts/host-check.sh prints this limit.
 networks:
   internal:
     internal: true

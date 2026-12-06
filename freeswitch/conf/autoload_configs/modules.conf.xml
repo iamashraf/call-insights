@@ -9,8 +9,6 @@
     <load module="mod_sndfile"/>
     <load module="mod_native_file"/>
     <load module="mod_tone_stream"/>
-    <!-- Not critical: until the module is built in (AUDIO_TAP=on) this load fails, is logged,
-         and startup continues (switch_loadable_module.c: only critical="true" aborts). -->
     <load module="mod_audio_tap"/>
   </modules>
 </configuration>

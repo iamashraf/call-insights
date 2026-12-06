@@ -1,21 +1,12 @@
-# FreeSWITCH v1.11.4 for call-insights, from the base image built by mod_audio_tap's
-# `make base` (stage "freeswitch" of its Containerfile: FreeSWITCH in /usr/local/freeswitch,
-# sofia-sip, spandsp and libwebsockets in /usr/local, with headers and pkg-config).
-# A local image cannot be pinned by registry digest; its tag carries the FreeSWITCH version.
-# mod_audio_tap comes from the build context "audiotap": the commit in mod_audio_tap.commit,
-# exported by scripts/module-src.sh. The image records the id in /usr/local/share/mod_audio_tap.commit.
-# AUDIO_TAP=off skips the module until it builds; FreeSWITCH then logs it as absent.
 ARG BASE=localhost/freeswitch-base:1.11.4
 ARG AUDIO_TAP=on
 
 FROM ${BASE} AS fs
 
 FROM fs AS tap-on
-# Build stages run as root; the runtime stage sets a non-root user.
 # hadolint ignore=DL3002
 USER 0
 WORKDIR /src
-# "audiotap" is a named build context (compose additional_contexts), not a stage.
 # hadolint ignore=DL3022
 COPY --from=audiotap . ./
 RUN echo "mod_audio_tap $(cat mk/pinned-commit)" \
@@ -27,14 +18,10 @@ FROM fs AS tap-off
 USER 0
 RUN mkdir -p /out
 
-# A stage chosen by build arg, not an image.
 # hadolint ignore=DL3006
 FROM tap-${AUDIO_TAP} AS tap
 
-# Runtime: the base's libraries without its compilers. The package list matches the
-# runtime stage in mod_audio_tap's Containerfile.
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-# upgrade: security fixes published after the pinned base image was built.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
       ca-certificates libcurl4t64 libedit2 libjpeg62-turbo libminiupnpc18 libnatpmp1t64 libpcre2-8-0 libsndfile1 \
       libspeex1 libspeexdsp1 libsqlite3-0 libssl3t64 libtiff6 libuuid1 zlib1g \
@@ -52,7 +39,6 @@ COPY conf/ /etc/freeswitch/
 COPY sounds/ /sounds/
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 ENV PATH=/usr/local/freeswitch/bin:$PATH
-# No capabilities are needed: all ports are above 1024 and -nort skips realtime scheduling.
 USER 10002:10001
 EXPOSE 5081 16384-16484/udp
 ENTRYPOINT ["/bin/sh", "/usr/local/bin/entrypoint.sh"]

@@ -5,7 +5,6 @@
     <param name="dump-cores" value="no"/>
     <param name="max-sessions" value="100"/>
     <param name="sessions-per-second" value="30"/>
-    <!-- Published as 16384-16484/udp in compose.yaml. -->
     <param name="rtp-start-port" value="16384"/>
     <param name="rtp-end-port" value="16484"/>
   </settings>

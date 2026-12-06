@@ -1,6 +1,4 @@
 #!/bin/sh
-# Reports which Mac prerequisites are present. It never installs or changes anything.
-# Exit 0 when everything is present, 1 otherwise.
 set -u
 OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.1:8b}
 missing=0
@@ -20,9 +18,7 @@ else
   miss "podman machine not running (podman machine start)"
 fi
 
-# Addresses listening on a TCP port, one per line (lsof prints a header first).
 listen() { run lsof -nP -iTCP:"$1" -sTCP:LISTEN | awk 'NR>1 {print $(NF-1)}' | sort -u; }
-# True when something listens on the port and every socket is loopback-only.
 loopback_only() {
   a=$(listen "$1")
   [ -n "$a" ] && ! echo "$a" | grep -qvE "^(127\.0\.0\.1|\[::1\]):$1\$"
@@ -52,11 +48,9 @@ esac
 
 if run python3.12 --version >/dev/null; then ok "python 3.12"; else miss "python 3.12"; fi
 if run uv --version >/dev/null; then ok "uv"; else miss "uv"; fi
-# ui/package.json needs Node 24 or newer.
 nv=$(run node --version | sed -n 's/^v\([0-9]*\)\..*/\1/p')
 if [ -n "$nv" ] && [ "$nv" -ge 24 ]; then ok "node $nv"; else miss "node 24 or newer"; fi
 
-# Not a check: a limit of the design that binding to 127.0.0.1 does not remove.
 echo "note edge-network containers can reach Ollama (11434) and whisper-server (8178) directly:"
 echo "     podman forwards host.containers.internal to this Mac's loopback, so binding to 127.0.0.1"
 echo "     does not keep kamailio, freeswitch, ui, tap-receiver or insights-worker out; only the"
