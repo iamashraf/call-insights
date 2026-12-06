@@ -1,5 +1,5 @@
-# The ui image: builds ui/ with npm and serves it with nginx using ui/nginx.conf (owned by
-# the ui task): 8443, /api proxied to https://api:8000 with the api cert verified.
+# The ui image: builds ui/ with npm and serves it with nginx using ui/nginx.conf:
+# 8443, /api proxied to https://api:8000 with the api cert verified.
 # Build from the repo root: podman build -f nginx/Containerfile .
 FROM docker.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS build
 WORKDIR /ui
