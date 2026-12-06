@@ -25,8 +25,8 @@ def routed() -> set[str]:
     return {n for n, d in COMPOSE["networks"].items() if (d or {}).get("internal") is not True}
 
 
-def test_host_route_only_on_hostlink_and_edge() -> None:
-    assert routed() == {"edge", "hostlink"}
+def test_host_route_only_on_hostlink_edge_and_modelfetch() -> None:
+    assert routed() == {"edge", "hostlink", "modelfetch"}
 
 
 def test_models_network_holds_only_the_workers_and_the_relay() -> None:
@@ -144,6 +144,29 @@ def test_freeswitch_waits_for_the_egress_block() -> None:
     entry = (ROOT / "freeswitch/entrypoint.sh").read_text()
     assert entry.index("EGRESS_READY") < entry.index('exec "$FREESWITCH"')
     assert "readlink /proc/self/ns/net" in entry
+
+
+def test_model_fetch_is_a_minimal_one_shot_alone_on_its_network() -> None:
+    fetch = SERVICES["model-fetch"]
+    assert [n for n in SERVICES if "modelfetch" in networks(n)] == ["model-fetch"]
+    assert networks("model-fetch") == {"modelfetch"}
+    assert fetch["command"] == ["python", "-m", "insights.tone"]
+    assert fetch["restart"] == "no"
+    assert fetch["volumes"] == ["model-cache:/cache"]
+    assert fetch["environment"] == {"MODELSCOPE_CACHE": "/cache/modelscope"}
+    assert fetch["image"] == SERVICES["tap-receiver"]["image"]
+    assert "ports" not in fetch and "secrets" not in fetch and "cap_add" not in fetch
+    assert fetch["read_only"] is True and fetch["cap_drop"] == ["ALL"]
+    assert "no-new-privileges" in fetch["security_opt"]
+    assert int(str(fetch["user"]).split(":")[0]) != 0
+
+
+def test_workers_wait_for_model_fetch_and_share_its_cache() -> None:
+    for name in WORKERS:
+        svc = SERVICES[name]
+        assert svc["depends_on"] == {"model-fetch": {"condition": "service_completed_successfully"}}, name
+        assert "model-cache:/cache" in svc["volumes"], name
+        assert svc["environment"]["MODELSCOPE_CACHE"] == "/cache/modelscope", name
 
 
 def test_live_check_uses_the_fixed_egress_image_name() -> None:

@@ -21,15 +21,18 @@ services:
       - {source: call_insights_tls_key_host-proxy, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
 
   host-relay: {profiles: [real-models]}
+  model-fetch: {profiles: [real-models]}
   rec-controller: {environment: *fake-urls}
   api: {environment: *fake-urls}
   scenario-runner: {environment: *fake-urls}
   tap-receiver:
     environment: *fake-urls
     networks: !override [internal]
+    depends_on: !reset {}
   insights-worker:
     environment: *fake-urls
     networks: !override [internal]
+    depends_on: !reset {}
 
 secrets:
   call_insights_tls_crt_host-proxy: {external: true}

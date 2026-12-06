@@ -78,47 +78,81 @@ def test_tone_maps_labels(monkeypatch: pytest.MonkeyPatch) -> None:
     assert tone.classify(b"") == ("unknown", 0.0)
 
 
+def offline_hub(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = types.ModuleType("hub")
+    hub.snapshot_download = lambda *a, **k: pytest.fail("went online")  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "modelscope.hub.snapshot_download", hub)
+
+
+def fetched(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: bytes) -> Path:
+    """A cache whose recorded snapshot holds model.pt with `content`; only b"weights" is pinned."""
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    (snap / "model.pt").write_bytes(content)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / ".emotion2vec_plus_base.path").write_text(str(snap))
+    monkeypatch.setenv("MODELSCOPE_CACHE", str(cache))
+    monkeypatch.setattr(tone, "FILES", {"model.pt": hashlib.sha256(b"weights").hexdigest()})
+    return snap
+
+
 @pytest.mark.parametrize("content", [b"weights", b"tampered"])
-def test_model_loads_only_pinned_files(
+def test_model_loads_offline_and_only_pinned_files(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: bytes
 ) -> None:
-    (tmp_path / "model.pt").write_bytes(content)
+    snap = fetched(monkeypatch, tmp_path, content)
+    offline_hub(monkeypatch)
     loaded: list[tuple[str, str | None]] = []
 
-    def snapshot_download(model: str, revision: str, allow_patterns: list[str]) -> str:
-        assert (model, revision) == ("iic/emotion2vec_plus_base", tone.REVISION)
-        assert allow_patterns == ["model.pt"]
-        return str(tmp_path)
-
     def auto_model(model: str, disable_update: bool) -> None:
+        assert disable_update
         loaded.append((model, os.environ.get("TORCH_FORCE_WEIGHTS_ONLY_LOAD")))
 
-    hub = types.ModuleType("hub")
-    hub.snapshot_download = snapshot_download  # type: ignore[attr-defined]
     funasr = types.ModuleType("funasr")
     funasr.AutoModel = auto_model  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "modelscope.hub.snapshot_download", hub)
     monkeypatch.setitem(sys.modules, "funasr", funasr)
     monkeypatch.setenv("TORCH_FORCE_WEIGHTS_ONLY_LOAD", "0")
-    monkeypatch.setattr(tone, "FILES", {"model.pt": hashlib.sha256(b"weights").hexdigest()})
     if content == b"weights":
         tone._model.__wrapped__()
-        assert loaded == [(str(tmp_path), "1")]
+        assert loaded == [(str(snap), "1")]
     else:
         with pytest.raises(RuntimeError, match="model.pt"):
             tone._model.__wrapped__()
         assert loaded == []
 
 
-def test_download_holds_a_cache_wide_lock(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_unfetched_model_fails_without_going_online(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("MODELSCOPE_CACHE", str(tmp_path))
+    offline_hub(monkeypatch)
+    with pytest.raises(RuntimeError, match="not fetched"):
+        tone._model_dir()
+
+
+def test_fetch_skips_the_network_when_the_cache_checks_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    snap = fetched(monkeypatch, tmp_path, b"weights")
+    offline_hub(monkeypatch)
+    assert tone.fetch() == str(snap)
+
+
+@pytest.mark.parametrize("content", [b"weights", b"tampered"])
+def test_fetch_downloads_checks_and_records(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: bytes
+) -> None:
     import fcntl
 
-    (tmp_path / "model.pt").write_bytes(b"weights")
-    monkeypatch.setenv("MODELSCOPE_CACHE", str(tmp_path / "cache"))
+    (tmp_path / "model.pt").write_bytes(content)
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("MODELSCOPE_CACHE", str(cache))
+    monkeypatch.setattr(tone, "FILES", {"model.pt": hashlib.sha256(b"weights").hexdigest()})
     held: list[bool] = []
 
     def snapshot_download(model: str, revision: str, allow_patterns: list[str]) -> str:
-        with (tmp_path / "cache" / ".emotion2vec_plus_base.lock").open("a") as other:
+        assert (model, revision) == ("iic/emotion2vec_plus_base", tone.REVISION)
+        assert allow_patterns == ["model.pt"]
+        with (cache / ".emotion2vec_plus_base.lock").open("a") as other:
             try:
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 held.append(False)
@@ -129,23 +163,26 @@ def test_download_holds_a_cache_wide_lock(monkeypatch: pytest.MonkeyPatch, tmp_p
     hub = types.ModuleType("hub")
     hub.snapshot_download = snapshot_download  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "modelscope.hub.snapshot_download", hub)
-    monkeypatch.setattr(tone, "FILES", {"model.pt": hashlib.sha256(b"weights").hexdigest()})
-    assert tone._model_dir() == str(tmp_path)
+    if content == b"weights":
+        assert tone.fetch() == str(tmp_path)
+        assert tone._model_dir() == str(tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match="model.pt"):
+            tone.fetch()
+        assert not (cache / ".emotion2vec_plus_base.path").exists()
     assert held == [True]
 
 
-def test_download_lock_wait_is_bounded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_fetch_lock_wait_is_bounded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import fcntl
 
     monkeypatch.setenv("MODELSCOPE_CACHE", str(tmp_path))
     monkeypatch.setattr(tone, "LOCK_WAIT_S", 0.2)
-    hub = types.ModuleType("hub")
-    hub.snapshot_download = lambda *a, **k: pytest.fail("downloaded without the lock")  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "modelscope.hub.snapshot_download", hub)
+    offline_hub(monkeypatch)
     with (tmp_path / ".emotion2vec_plus_base.lock").open("a") as other:
         fcntl.flock(other, fcntl.LOCK_EX)
         with pytest.raises(TimeoutError):
-            tone._model_dir()
+            tone.fetch()
 
 
 def test_ready_only_after_a_successful_load(monkeypatch: pytest.MonkeyPatch) -> None:

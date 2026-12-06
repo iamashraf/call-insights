@@ -171,6 +171,7 @@ services:
     build: {context: ., dockerfile: services/tap_receiver/Containerfile}
     image: localhost/call-insights-tap-receiver
     networks: [internal, models]
+    depends_on: {model-fetch: {condition: service_completed_successfully}}
     volumes: [calls-data:/data/calls, model-cache:/cache]
     environment:
       <<: *py-env
@@ -187,6 +188,7 @@ services:
     build: {context: ., dockerfile: services/insights_worker/Containerfile}
     image: localhost/call-insights-insights-worker
     networks: [internal, models]
+    depends_on: {model-fetch: {condition: service_completed_successfully}}
     volumes: [calls-data:/data/calls, model-cache:/cache]
     environment:
       <<: *py-env
@@ -197,6 +199,18 @@ services:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_insights-worker, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_key_insights-worker, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
+
+  model-fetch:
+    <<: *hardening
+    build: {context: ., dockerfile: services/tap_receiver/Containerfile}
+    image: localhost/call-insights-tap-receiver
+    restart: "no"
+    user: "10001:10001"
+    networks: [modelfetch]
+    volumes: [model-cache:/cache]
+    environment:
+      MODELSCOPE_CACHE: /cache/modelscope
+    command: ["python", "-m", "insights.tone"]
 
   host-relay:
     <<: *hardening
@@ -284,6 +298,7 @@ networks:
   edge: {}
   models: {internal: true}
   hostlink: {}
+  modelfetch: {}
 
 volumes:
   recordings:
