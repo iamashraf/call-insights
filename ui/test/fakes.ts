@@ -50,10 +50,8 @@ export function fakeApi(routes: Record<string, unknown>): Request[] {
       body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
     });
     const key = `${method} ${url}`;
-    // The overview asks for its numbers on every visit to "/", so tests that are about something else get them for free.
     const fallback = key === "GET /api/dashboard" ? dashboard() : [404, { detail: "not found" }];
     const route = key in routes ? routes[key] : fallback;
-    // A route may be a promise, to answer requests out of order.
     return Promise.resolve(route).then((answer: unknown) => {
       const [status, body]: unknown[] =
         Array.isArray(answer) && typeof answer[0] === "number" ? (answer as unknown[]) : [200, answer];

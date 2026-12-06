@@ -11,22 +11,22 @@ import numpy as np
 from insights.schemas import AudioQuality, ChannelQuality, QualityFlag, Span
 
 FRAME_S = 0.02
-FLOOR_DBFS = -100.0  # frames of digital silence are clamped here
-FULL_SCALE = 32768.0  # 0 dBFS = RMS of a full-scale square wave (the dBov reference)
-NOISE_PERCENTILE = 10  # the noise floor is the level of the quietest 10% of frames
-SPEECH_GATE_DBFS = -50.0  # a frame is speech when at least this loud ...
-SPEECH_ABOVE_FLOOR_DB = 10.0  # ... and this far above the channel's noise floor
-HANGOVER_S = 0.3  # pauses shorter than this inside speech do not end it
-LOW_LEVEL_DBFS = -36.0  # 10 dB either side of the -26 dBov nominal speech level
+FLOOR_DBFS = -100.0
+FULL_SCALE = 32768.0
+NOISE_PERCENTILE = 10
+SPEECH_GATE_DBFS = -50.0
+SPEECH_ABOVE_FLOOR_DB = 10.0
+HANGOVER_S = 0.3
+LOW_LEVEL_DBFS = -36.0
 HIGH_LEVEL_DBFS = -16.0
 NOISY_DBFS = -50.0
-CLIP_ABS = 32000  # below the G.711 decode ceilings (mu-law 32124, A-law 32256)
-CLIP_RUN = 3  # consecutive samples at the ceiling with one sign; single peaks are legal
-CLIPPING_SHARE = 0.001  # of speech samples
-LONG_SILENCE_S = 5.0  # neither side speaks
-TALK_OVER_S = 1.0  # both sides speak; shorter overlaps are backchannels ("mhm")
+CLIP_ABS = 32000
+CLIP_RUN = 3
+CLIPPING_SHARE = 0.001
+LONG_SILENCE_S = 5.0
+TALK_OVER_S = 1.0
 MAX_SPANS = 50
-CHUNK_FRAMES = 500  # 10 s read per pass
+CHUNK_FRAMES = 500
 
 
 def _runs(values: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -38,7 +38,6 @@ def _runs(values: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def _clipped(x: np.ndarray) -> int:
-    # shortcut: a run split by a 10 s chunk boundary is missed; negligible for a share of speech.
     ceiling = np.where(x >= CLIP_ABS, 1, np.where(x <= -CLIP_ABS, -1, 0))
     _, lengths, values = _runs(ceiling)
     return int(lengths[(values != 0) & (lengths >= CLIP_RUN)].sum())
@@ -107,12 +106,11 @@ def measure(data: bytes) -> AudioQuality:
         frame = round(rate * FRAME_S)
         powers: list[list[np.ndarray]] = [[], []]
         peaks, clipped = [0, 0], [0, 0]
-        # One chunk at a time, so memory stays bounded however long the call is.
         while raw := w.readframes(CHUNK_FRAMES * frame):
             samples = np.frombuffer(raw[: len(raw) // 4 * 4], dtype=np.int16).reshape(-1, 2)
-            chunk = samples[: len(samples) // frame * frame].astype(np.int32)  # no int16 overflow
+            chunk = samples[: len(samples) // frame * frame].astype(np.int32)
             if not len(chunk):
-                break  # the partial frame at the end
+                break
             for ch in (0, 1):
                 x = chunk[:, ch]
                 powers[ch].append((x.astype(np.float64) ** 2).reshape(-1, frame).mean(axis=1))

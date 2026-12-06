@@ -6,7 +6,6 @@ import Login from "./views/Login";
 import NotFound from "./views/NotFound";
 import Scenarios from "./views/Scenarios";
 
-// Pages with charts load the chart library only when they are opened.
 const CallPage = lazy(() => import("./views/CallPage"));
 const Dashboard = lazy(() => import("./views/Dashboard"));
 

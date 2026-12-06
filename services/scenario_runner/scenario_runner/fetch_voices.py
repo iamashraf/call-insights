@@ -5,7 +5,6 @@ import sys
 import urllib.request
 from pathlib import Path
 
-# The commit `main` pointed at on 2026-12-03 (what piper.download_voices fetched).
 BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/670c4b326e8dfbdbbe6c14a9c5f56d4bb93dcd05/en/en_US"
 WANT = {
     "en_US-joe-medium.onnx": "abf4b998e34045cbd00eaf050de2de620f81ded6eb8b85a24b022a1c2b3f08d2",
@@ -23,7 +22,7 @@ def fetch(dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for name, sha in WANT.items():
         speaker = name.split("-")[1]
-        with urllib.request.urlopen(f"{BASE}/{speaker}/medium/{name}") as r:  # noqa: S310 - fixed https URL
+        with urllib.request.urlopen(f"{BASE}/{speaker}/medium/{name}") as r:  # noqa: S310
             data = r.read()
         if hashlib.sha256(data).hexdigest() != sha:
             raise SystemExit(f"checksum mismatch for {name}")

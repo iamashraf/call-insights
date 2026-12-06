@@ -1,5 +1,3 @@
-// Each finding is a button that selects its quoted lines. The evidence kind shows as words and a border
-// style, never as colour alone. A matching quote shows the words were said, not that they prove the finding.
 import type { Findings as FindingsData, Insights, Quote, StepName } from "../api";
 import { clock, label } from "../format";
 import styles from "../styles.module.css";
@@ -15,7 +13,6 @@ const EVIDENCE = new Map<Evidence, [string, string | undefined]>([
   ["failed", ["Step failed", styles.failed]],
 ]);
 
-// The labels of insights/analysis.py SCORECARD; an id not listed there reads as itself.
 const SCORECARD = new Map([
   ["identity_checked", "Identity checked"],
   ["problem_confirmed", "Problem confirmed"],
@@ -23,19 +20,17 @@ const SCORECARD = new Map([
   ["empathy_shown", "Empathy shown"],
 ]);
 
-// A failed list step leaves its list empty: one row stands for it.
 const FAILED = { evidence: "failed" as const, quotes: [] as Quote[] };
 
 export type Finding = { evidence: Evidence; quotes: Quote[] };
 type Props = {
   findings: FindingsData;
   judge: Insights["judge"];
-  selected: string | null; // the key of the selected row
+  selected: string | null;
   onSelect: (key: string, step: StepName, finding: Finding) => void;
 };
 
 export default function Findings({ findings, judge, selected, onSelect }: Props) {
-  // target: what the judge calls this row; a failed list row has none.
   const item = (key: string, step: StepName, name: string, value: string, f: Finding, target?: string) => {
     const [words, kind] = EVIDENCE.get(f.evidence) ?? [f.evidence, undefined];
     return (

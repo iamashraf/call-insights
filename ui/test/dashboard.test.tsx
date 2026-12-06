@@ -30,7 +30,6 @@ function open(url = "/") {
 
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
 
-// jsdom lays nothing out, so a measured chart is 0 by 0. Without ResizeObserver recharts keeps its initial size.
 const drawCharts = () => {
   vi.stubGlobal("ResizeObserver", undefined);
 };
@@ -86,7 +85,6 @@ describe("overview", () => {
     expect(search).toBe("?needs_review=true");
     await userEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(search).toBe("");
-    // The button is gone, so focus moves to the line that says what is shown.
     expect(document.activeElement).toBe(screen.getByRole("status"));
     await screen.findByText("Refund issued.");
   });

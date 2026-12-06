@@ -46,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def do_POST(self) -> None:  # noqa: N802 - http.server naming
+    def do_POST(self) -> None:  # noqa: N802
         raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         cert = self.connection.getpeercert() or {}
         client = next((v for rdn in cert.get("subject", ()) for k, v in rdn if k == "commonName"), None)
@@ -62,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def log_message(self, *args: object) -> None:
-        pass  # one JSON line per request instead
+        pass
 
 
 def main() -> None:
@@ -70,7 +70,7 @@ def main() -> None:
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(f"{SECRETS}/tls.crt", f"{SECRETS}/tls.key")
     ctx.verify_mode = ssl.CERT_REQUIRED
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)  # noqa: S104 - internal network only
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)  # noqa: S104
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
     print(f"fake models listening on {PORT}", file=sys.stderr, flush=True)
     server.serve_forever()

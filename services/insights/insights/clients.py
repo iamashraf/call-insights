@@ -12,7 +12,7 @@ from insights.redact import redact
 
 NUM_CTX = 8192
 _HOST = "https://host.containers.internal:9443"
-_CLOUD = re.compile(r"(?i)[:-]cloud$")  # Ollama names models it runs off the host like this
+_CLOUD = re.compile(r"(?i)[:-]cloud$")
 _RETRY = "The previous reply did not match the schema. Reply again with only JSON that matches it."
 
 
@@ -37,7 +37,7 @@ class _Chat(BaseModel):
 
 
 class ChatReply(BaseModel):
-    content: str = Field(repr=False)  # raw model output
+    content: str = Field(repr=False)
     prompt_tokens: int | None
     reply_tokens: int | None
 
@@ -64,7 +64,6 @@ def _url(env: str, default: str, path: str) -> str:
 async def transcribe(wav_bytes: bytes, *, redacted: bool = True) -> list[Segment]:
     """Segments with times in seconds. Pass redacted=False only if you redact() yourself."""
     url = _url("WHISPER_URL", f"{_HOST}/whisper", "/inference")
-    # whisper.cpp examples/server/server.cpp: multipart field "file", response_format=verbose_json
     async with _http() as http:
         resp = await http.post(
             url,
@@ -112,7 +111,7 @@ async def chat(
     try:
         envelope = _Chat.model_validate_json(resp.content)
     except ValidationError:
-        pass  # the error quotes model output, so it is neither logged nor chained
+        pass
     else:
         return ChatReply(
             content=envelope.message.content,
@@ -129,5 +128,5 @@ async def chat_json[T: BaseModel](messages: list[dict[str, str]], schema: type[T
             reply = await chat([*messages, *extra], schema)
             return schema.model_validate_json(reply.content)
         except (ValidationError, LLMOutputError):
-            pass  # the error quotes model output, so it is neither logged nor chained
+            pass
     raise LLMOutputError(f"invalid {schema.__name__} after retry")

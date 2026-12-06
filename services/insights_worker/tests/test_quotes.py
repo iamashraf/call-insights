@@ -18,8 +18,8 @@ def test_punctuation_changes_still_fail() -> None:
 def test_empty_and_trivial_quotes_fail() -> None:
     texts = ["Not today, I'm afraid.", "Right."]
     assert not check("t0", "", texts).ok and not check("t0", "   ", texts).ok
-    assert not check("t0", "today", texts).ok  # one word, not the whole turn
-    assert check("t1", "right.", texts).ok  # one word that is the whole turn
+    assert not check("t0", "today", texts).ok
+    assert check("t1", "right.", texts).ok
     assert check("", "", texts).why == "no quote given"
 
 
@@ -62,4 +62,4 @@ def test_an_apostrophe_inside_a_word_is_not_a_boundary() -> None:
     for words in ("t tell me", "m 'fine'", "so you can"):
         assert not check("t0", words, texts).ok, words
     assert check("t0", "can't tell me", texts).ok and check("t0", "I'm 'fine'", texts).ok
-    assert check("t0", "is 'fine", ["it is 'fine' ok"]).ok  # a quote mark beside a space is a boundary
+    assert check("t0", "is 'fine", ["it is 'fine' ok"]).ok

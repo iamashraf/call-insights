@@ -23,26 +23,19 @@ from typing import Any, BinaryIO, Protocol
 log = logging.getLogger(__name__)
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-_SOURCE = re.compile(r"softphone|scenario:(?=.{1,64}$)[a-z0-9]+(-[a-z0-9]+)*")  # as insights.schemas.Source
-# No space, quote or backslash: FreeSWITCH splits API arguments on them (switch_utils.c
-# cleanup_separated_string).
+_SOURCE = re.compile(r"softphone|scenario:(?=.{1,64}$)[a-z0-9]+(-[a-z0-9]+)*")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._+@:~%!*()-]")
-MAX_VALUE = 128  # in the command
-MAX_RECORDED = 256  # in metadata.json and events
-MAX_TRACKED = 1000  # entries whose hangup was missed are evicted oldest first
+MAX_VALUE = 128
+MAX_RECORDED = 256
+MAX_TRACKED = 1000
 JOB_ATTEMPTS = 5
-PENDING = "pending"  # DATA_DIR/pending/<uuid>.json: answered calls not yet completed
-# What FreeSWITCH received on a leg, set just before CHANNEL_HANGUP_COMPLETE as rtp_audio_<name>
-# (v1.11.4 switch_core_media.c set_stats: "%zu" counts, "%0.2f" for the rest).
+PENDING = "pending"
 RTP_STATS = (
     "in_raw_bytes", "in_media_bytes", "in_packet_count", "in_media_packet_count", "in_skip_packet_count",
     "in_jitter_packet_count", "in_dtmf_packet_count", "in_cng_packet_count", "in_flush_packet_count",
     "in_largest_jb_size", "in_jitter_min_variance", "in_jitter_max_variance", "in_jitter_loss_rate",
     "in_jitter_burst_rate", "in_mean_interval", "in_flaw_total", "in_quality_percentage", "in_mos",
 )  # fmt: skip
-# Received packets x mean interval must cover this share of the answered time before a flawless
-# stream is believed: FreeSWITCH zeroes flaws when they pass the received count, and R and MOS keep
-# 100 and 4.5 until check_jitter runs (switch_rtp.c do_mos, switch_rtp_create).
 MIN_COVERAGE = 0.9
 _NUMBER = re.compile(r"[0-9]{1,20}(\.[0-9]{1,6})?", re.ASCII)
 
@@ -55,7 +48,7 @@ class Storage(Protocol):
 
 
 PostEvent = Callable[[str, str, dict[str, Any]], Awaitable[None]]
-PostJob = Callable[[str], Awaitable[None]]  # raises when the job was not accepted
+PostJob = Callable[[str], Awaitable[None]]
 Send = Callable[[str], Awaitable[None]]
 
 
@@ -136,7 +129,7 @@ def flaws_verified(stats: dict[str, float], answered_s: float | None) -> bool:
     if flaws is None or quality is None:
         return False
     if flaws > 0 or quality < 100:
-        return True  # something was counted, so check_jitter ran
+        return True
     covered = stats.get("in_media_packet_count", 0) * stats.get("in_mean_interval", 0) / 1000
     return answered_s is not None and covered >= MIN_COVERAGE * answered_s
 
@@ -168,7 +161,7 @@ class Controller:
         send: Send,
         recordings_dir: Path,
         tap_url: str,
-        tap_wait: float = 20.0,  # longer than the tap-receiver's resume grace
+        tap_wait: float = 20.0,
         baseline_wait: float = 5.0,
         retry_delay: float = 2.0,
         query_timeout: float = 5.0,
@@ -190,7 +183,6 @@ class Controller:
         self._answered: dict[str, None] = {}
         self._stopped: dict[str, asyncio.Event] = {}
         self._locks: dict[str, asyncio.Lock] = {}
-        # caller leg uuid -> call folder, kept after the call so a late agent leg still finds it
         self._folders: dict[str, str] = {}
         self._finishing: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
@@ -244,7 +236,6 @@ class Controller:
     def _log_tap_event(self, event: dict[str, Any]) -> None:
         subclass, uuid = str(event.get("Event-Subclass", "")), str(event.get("Unique-ID", ""))
         if subclass.startswith("audio_tap::") and _UUID.fullmatch(uuid):
-            # the body is not specified by any contract, so it is not read or logged
             log.info("%s", _UNSAFE.sub("", subclass)[:64], extra={"call_uuid": uuid})
 
     def _save_rtp(self, leg: Leg | None, event: dict[str, Any]) -> None:
@@ -256,7 +247,6 @@ class Controller:
             folder = self._folders.get(uuid, "") if event.get("Call-Direction") == "outbound" else ""
         stats = parse_rtp(event)
         answered = _answered_s(event)
-        # an unanswered leg is not part of the call, and must not create a call folder
         if folder and stats and answered:
             verified = flaws_verified(stats, answered)
             data = json.dumps({"stats": stats, "answered_s": answered, "flaws_verified": verified}).encode()
@@ -275,7 +265,7 @@ class Controller:
         self._remember(self._folders, leg.uuid, self.call_prefix(leg.uuid, leg.started_at))
         self._spawn(leg.uuid, asyncio.to_thread(self._save_pending, leg))
         started = leg.started_at.isoformat()
-        options = {  # only metadata: the module rejects unknown option fields
+        options = {
             "metadata": {
                 "call_source": leg.source,
                 "caller": _argument(leg.caller),
@@ -284,7 +274,6 @@ class Controller:
                 "call_started_at": started,
             },
         }
-        # the bearer token is the module's config, never an argument: BACKGROUND_JOB echoes arguments
         argument = json.dumps(options, separators=(",", ":"))
         try:
             await self.send(f"bgapi audio_tap {leg.uuid} start {self.tap_url} {argument}")
@@ -317,7 +306,6 @@ class Controller:
             return await asyncio.to_thread(self._move_baseline, leg)
 
     def _move_baseline(self, leg: Leg) -> str | None:
-        # built from our own directory and the validated uuid, never from a path in the event
         source = self.recordings_dir / f"{leg.uuid}.wav"
         key = f"{self.call_prefix(leg.uuid, leg.started_at)}/baseline-stereo.wav"
         opened = _open_recording(source)
@@ -325,8 +313,6 @@ class Controller:
             target = self.storage.path(key)
             return _sha256(target) if target.is_file() else None
         digest = hashlib.sha256()
-        # The source is removed only after a full copy, so an interrupted copy is redone from it.
-        # leaving the writer's block on an error discards the partial copy
         with opened as recording, self.storage.open_writer(key) as writer:
             while chunk := recording.read(1024 * 1024):
                 digest.update(chunk)
@@ -342,14 +328,13 @@ class Controller:
             ended = leg.ended_at or datetime.now(UTC)
             duration = round(max((ended - leg.started_at).total_seconds(), 0.0), 3)
             end = {"ended_at": ended.isoformat(), "duration_s": duration}
-            # unanswered: no call_started, no job, so call_ended would leave it "processing" for good
             if answered:
                 self._spawn(leg.uuid, self._post("call_ended", leg.uuid, end))
             try:
                 async with asyncio.timeout(self.baseline_wait):
                     await self._stop_event(leg.uuid).wait()
             except TimeoutError:
-                pass  # RECORD_STOP missed: take the file anyway
+                pass
             baseline = await self._baseline(leg)
             if baseline is None:
                 log.error("no baseline recording; no job", extra={"call_uuid": leg.uuid})
@@ -375,7 +360,7 @@ class Controller:
         while True:
             try:
                 await self.sweep()
-            except Exception as e:  # the next pass may succeed
+            except Exception as e:
                 log.error("sweep failed: %s", type(e).__name__)
             await asyncio.sleep(self.sweep_every)
 
@@ -385,7 +370,7 @@ class Controller:
             if uuid in self._finishing or await self._channel_exists(uuid) is not False:
                 continue
             leg = await asyncio.to_thread(self._orphan, uuid)
-            if leg and uuid not in self._finishing:  # its hangup may have arrived meanwhile
+            if leg and uuid not in self._finishing:
                 log.warning("completing a call whose hangup was missed", extra={"call_uuid": uuid})
                 self._finishing.add(uuid)
                 self._spawn(uuid, self._finish(leg))
@@ -417,9 +402,7 @@ class Controller:
                 str(record[k]) for k in ("source", "caller", "callee", "sip_call_id")
             )
         except (OSError, ValueError, KeyError, TypeError):
-            # never seen answered: the real source, parties and Call-ID are not recoverable
             started, source, caller, callee, sip_call_id = None, "softphone", "", "", ""
-        # the file's last write is the closest thing to a hangup time
         recording = _open_recording(self.recordings_dir / f"{uuid}.wav")
         duration = 0.0
         if recording:
@@ -430,14 +413,13 @@ class Controller:
                         duration = audio.getnframes() / audio.getframerate()
                 except (wave.Error, EOFError, ZeroDivisionError):
                     log.warning("recording header unreadable", extra={"call_uuid": uuid})
-        elif started:  # RECORD_STOP was handled, so the baseline is already in the call folder
+        elif started:
             target = self.storage.path(f"{self.call_prefix(uuid, started)}/baseline-stereo.wav")
             ended = datetime.fromtimestamp(target.stat().st_mtime, UTC) if target.is_file() else started
         else:
             self._forget(uuid)
             return None
         started = started or ended - timedelta(seconds=duration)
-        # a date derived from the recording can fall just after the midnight that follows the real one
         for day in (started, started - timedelta(days=1)):
             if self.storage.path(f"{self.call_prefix(uuid, day)}/metadata.json").is_file():
                 self._forget(uuid)
@@ -495,5 +477,4 @@ class Controller:
             except Exception as e:
                 log.warning("job post failed: %s", type(e).__name__, extra={"call_uuid": uuid})
                 await asyncio.sleep(self.retry_delay * 2**attempt)
-        # insights-worker requeues folders with metadata.json and no insights.json when it starts
         log.error("job not accepted", extra={"call_uuid": uuid})

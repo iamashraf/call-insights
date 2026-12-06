@@ -1,15 +1,8 @@
-<!-- Sofia profiles, TLS only (params: mod_sofia/sofia.c, config_sofia_profile).
-     tls-only=true skips the plain UDP/TCP bind (sofia.c NUTAG_URL guard).
-     tls-cert-dir holds agent.pem (key+cert) and cafile.pem, built by entrypoint.sh; if either
-     were missing sofia would generate a self-signed tls.pem, so entrypoint.sh refuses to start.
-     No ext-sip-ip: all SIP goes through Kamailio inside the container network; only media
-     faces softphones, so only ext-rtp-ip is set to the Mac's LAN IP. -->
 <configuration name="sofia.conf" description="sofia Endpoint">
   <global_settings>
     <param name="log-level" value="0"/>
   </global_settings>
   <profiles>
-    <!-- Calls from Kamailio (and the agent leg back to Kamailio). -->
     <profile name="internal">
       <settings>
         <param name="context" value="public"/>
@@ -21,16 +14,13 @@
         <param name="tls" value="true"/>
         <param name="tls-only" value="true"/>
         <param name="tls-sip-port" value="5081"/>
-        <!-- Pace media by a timer, not by the peer's packets (see generator). -->
         <param name="rtp-timer-name" value="soft"/>
         <param name="tls-cert-dir" value="/run/freeswitch/tls"/>
         <param name="tls-version" value="tlsv1.2,tlsv1.3"/>
-        <!-- Verify both ways against the dev CA; peers must be "kamailio". -->
         <param name="tls-verify-policy" value="all|subjects_all"/>
         <param name="tls-verify-in-subjects" value="kamailio"/>
         <param name="tls-verify-depth" value="2"/>
         <param name="tls-verify-date" value="true"/>
-        <!-- Negotiate SDP after the dialplan has set rtp_secure_media. -->
         <param name="inbound-late-negotiation" value="true"/>
         <param name="inbound-codec-prefs" value="PCMU,PCMA"/>
         <param name="outbound-codec-prefs" value="PCMU,PCMA"/>
@@ -40,7 +30,6 @@
         <param name="user-agent-string" value="call-insights"/>
       </settings>
     </profile>
-    <!-- Outbound scenario calls (scenario-runner originates through ESL) via Kamailio. -->
     <profile name="generator">
       <settings>
         <param name="context" value="generator"/>
@@ -51,7 +40,6 @@
         <param name="tls" value="true"/>
         <param name="tls-only" value="true"/>
         <param name="tls-sip-port" value="5082"/>
-        <!-- Pace media by a timer: without one the originated leg played files at 2x real time. -->
         <param name="rtp-timer-name" value="soft"/>
         <param name="tls-cert-dir" value="/run/freeswitch/tls"/>
         <param name="tls-version" value="tlsv1.2,tlsv1.3"/>

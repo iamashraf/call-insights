@@ -11,13 +11,11 @@ const STATUS = { in_progress: null, processing: "Analyzing…", ready: "-", fail
 
 type Props = {
   filter: CallFilter;
-  /** Rows may have changed; this list owns the page's one live socket. */
   onChange: () => void;
 };
 
 export default function CallsList({ filter, onChange }: Props) {
   const query = JSON.stringify(filter);
-  // Rows are kept with their filter, so those of the last one never show under the next.
   const [found, setFound] = useState<{ query: string; calls: CallItem[] } | null>(null);
   const [error, setError] = useState("");
   const calls = found?.query === query ? found.calls : null;
@@ -41,7 +39,6 @@ export default function CallsList({ filter, onChange }: Props) {
   useEffect(() => {
     load(false);
   }, [load]);
-  // Only events that change a row.
   useLive(
     (event) => {
       if (["utterance", "turn_scored", "summary_updated"].includes(event.type)) return;

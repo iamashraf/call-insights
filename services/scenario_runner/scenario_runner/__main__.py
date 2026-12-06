@@ -24,10 +24,10 @@ def main() -> None:
     elif args.command == "run":
         print(asyncio.run(runner.run_scenario(args.id)))
     else:
-        runner.render_all()  # before listening: a request during a render would place a late call
+        runner.render_all()
         uvicorn.run(
             app,
-            host="0.0.0.0",  # noqa: S104 - container network only, mTLS enforced
+            host="0.0.0.0",  # noqa: S104
             port=8300,
             ssl_certfile=tls.CERT,
             ssl_keyfile=tls.KEY,

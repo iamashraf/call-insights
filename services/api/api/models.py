@@ -19,7 +19,7 @@ def iso(value: datetime) -> str:
 Time = Annotated[datetime, AfterValidator(_utc)]
 Uuid = Annotated[str, Field(pattern=UUID_PATTERN)]
 Short = Annotated[str, Field(max_length=200)]
-Party = Annotated[str, Field(max_length=256)]  # rec-controller truncates caller and callee here
+Party = Annotated[str, Field(max_length=256)]
 Text = Annotated[str, Field(max_length=8000)]
 Seconds = Annotated[float, Field(ge=0, le=86400)]
 Score = Annotated[float, Field(ge=-1, le=1)]
@@ -123,7 +123,6 @@ Event = Annotated[
 ]
 
 
-# The api's own copies of insights.schemas; tests/test_contracts.py checks they stay equal.
 Outcome = Literal["resolved", "unresolved", "escalated", "abandoned"]
 Trajectory = Literal["improved", "worsened", "flat"]
 ReasonCategory = Literal[
@@ -150,12 +149,11 @@ class ScoreCell(In):
 
 
 class CallResult(In):
-    outcome: Outcome | None  # None: the outcome step failed, so it is unknown
+    outcome: Outcome | None
     overall_sentiment: Score
     dominant_tone: Short
     summary_short: Text
     storage_prefix: Short
-    # Optional, so a body from an older worker still validates.
     analysis_version: Literal[1, 2] = 1
     reason_category: ReasonCategory | None = None
     reason_evidence: Evidence | None = None
@@ -202,8 +200,8 @@ class CallFilter(In):
     needs_review: bool | None = None
     reason: ReasonCategory | None = None
     outcome: Outcome | None = None
-    day: date | None = None  # UTC day of started_at, scored calls only
-    scorecard_missed: str | None = None  # the route checks it is a known item id
+    day: date | None = None
+    scorecard_missed: str | None = None
 
 
 class Bar(BaseModel):

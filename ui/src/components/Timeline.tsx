@@ -12,12 +12,11 @@ function ToneDot({ cx, cy, payload, index }: { cx?: number; cy?: number; payload
   return <circle key={index} cx={cx} cy={cy} r={5} fill={toneColor(payload.tone)} />;
 }
 
-// listMoments false: the moments are listed elsewhere (as findings), so only the chart marks them.
 type Props = {
   turns: Omit<Turn, "turn_id">[];
   moments: Insights["key_moments"];
   listMoments?: boolean;
-  children?: ReactNode; // shown under the heading
+  children?: ReactNode;
 };
 
 export default function Timeline({ turns, moments, listMoments = true, children }: Props) {

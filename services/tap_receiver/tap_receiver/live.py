@@ -1,4 +1,4 @@
-"""Live pipeline (spec B.6.6): VAD -> transcript -> tone + sentiment -> running summary.
+"""Live pipeline: VAD -> transcript -> tone + sentiment -> running summary.
 
 Best effort by design: bounded queues, a cap on concurrent calls, and nothing here can block audio writing.
 """
@@ -23,7 +23,7 @@ CONTEXT_TURNS = 6
 SUMMARY_TURNS = 4
 SUMMARY_SECONDS = 20.0
 MAX_TEXT = 2000
-MAX_PAD = 2 * 16000  # longer gaps are skipped: the VAD only needs to see that speech ended
+MAX_PAD = 2 * 16000
 
 _SENTIMENT_PROMPT = (
     "Score the sentiment of the last turn of a phone call from its words, from -1 to 1. "
@@ -81,7 +81,7 @@ class LiveAnalyzer:
         redact: Redact,
         post: Post,
         max_calls: int = 2,
-        queue_frames: int = 500,  # 10 s of audio
+        queue_frames: int = 500,
         utterance_queue: int = 20,
         stage_timeout: float = 20.0,
         drain_timeout: float = 30.0,
@@ -158,7 +158,6 @@ class LiveCall:
         workers = [asyncio.create_task(self._segment()), asyncio.create_task(self._analyze())]
         closing = asyncio.create_task(self._closing.wait())
         try:
-            # a worker only ends before close() by failing: stop at once and free the live slot
             await asyncio.wait([closing, *workers], return_when=asyncio.FIRST_COMPLETED)
             if closing.done():
                 await asyncio.wait(workers, timeout=self._deps.drain_timeout)
@@ -174,14 +173,12 @@ class LiveCall:
                 log.warning("live frames dropped: %d", self.dropped, extra={"call_uuid": self._uuid})
 
     def _warn(self, stage: str, error: BaseException) -> None:
-        # the type only: exception messages can carry transcript text
         log.warning("live %s failed: %s", stage, type(error).__name__, extra={"call_uuid": self._uuid})
 
     async def _segment(self) -> None:
-        # in a thread: the first construction may load the model
         segmenters = [await asyncio.to_thread(self._deps.segmenter) for _ in SPEAKERS]
-        fed = 0  # call position in samples per channel
-        skipped = 0  # part of it never given to the segmenters, added back to their timestamps
+        fed = 0
+        skipped = 0
 
         def emit(speaker: str, found: list[tuple[float, bytes]]) -> None:
             for start_s, utterance in found:
@@ -200,12 +197,12 @@ class LiveCall:
         item = await self._audio.get()
         while item is not None:
             offset, stereo = item
-            if gap := max(offset - fed, 0):  # gaps, pauses and dropped chunks
+            if gap := max(offset - fed, 0):
                 pad = min(gap, MAX_PAD)
                 await push([bytes(pad * 2)] * 2)
                 skipped += gap - pad
                 fed += gap
-            samples = array("h", stereo)  # wire order is little-endian, as is every target host
+            samples = array("h", stereo)
             await push([samples[0::2].tobytes(), samples[1::2].tobytes()])
             fed += len(samples) // 2
             item = await self._audio.get()
@@ -225,8 +222,7 @@ class LiveCall:
                 text = " ".join(s.text for s in segments).strip()
                 if not text:
                     continue
-                text = self._deps.redact(text)[:MAX_TEXT]  # before it is posted or sent to the LLM
-                # from the call position, so it cannot repeat after a late resume or a restart
+                text = self._deps.redact(text)[:MAX_TEXT]
                 turn_id = round(start_s * 100) * len(SPEAKERS) + SPEAKERS.index(speaker) + 1
                 self._turns.append({"speaker": speaker, "text": text})
                 await self._post(

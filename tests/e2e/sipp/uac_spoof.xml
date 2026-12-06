@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- Like uac_auth.xml, with identity and X- headers a softphone must not be able to set.
-     The fake FreeSWITCH (uas.xml) fails the call if any "spoofed" value reaches it. -->
 <scenario name="uac with spoofed headers">
   <send retrans="500"><![CDATA[
 INVITE sip:[service]@kamailio SIP/2.0
@@ -70,7 +68,6 @@ a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubG
 ]]></send>
   <recv response="100" optional="true"/>
   <recv response="180" optional="true"/>
-  <!-- The answer must offer SDES SRTP. -->
   <recv response="200" rrs="true">
     <action>
       <ereg regexp="a=crypto:[0-9]+ AES_CM_128_HMAC_SHA1_80 inline:" search_in="body" check_it="true" assign_to="crypto"/>

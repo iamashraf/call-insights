@@ -11,7 +11,6 @@ from api.deps import State
 
 log = logging.getLogger("api")
 
-# Which service may send what (the name comes from its client certificate).
 EVENT_SENDERS = {
     "call_started": "rec-controller",
     "call_ended": "rec-controller",
@@ -37,7 +36,6 @@ def add_internal_routes(app: FastAPI, state: State) -> None:
     @app.post("/internal/events", status_code=204)
     async def events(event: m.Event, request: Request) -> None:
         _require(request, EVENT_SENDERS[event.type])
-        # Redact again here: nothing unredacted gets stored or shown, whoever sent it.
         if isinstance(event, m.UtteranceEvent):
             event.data.text = deps.redact(event.data.text)
         elif isinstance(event, m.SummaryUpdatedEvent):

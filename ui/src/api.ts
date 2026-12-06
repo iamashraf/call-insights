@@ -1,7 +1,5 @@
-// Everything from the network is parsed with zod before the UI sees it.
 import { z } from "zod";
 
-// zod's compiled parsers probe for eval, which the CSP blocks and reports.
 z.config({ jitless: true });
 
 const turnId = z.union([z.string(), z.number()]).transform(String);
@@ -53,7 +51,6 @@ const findings = z.object({
   needs_review: z.array(z.string()),
 });
 
-// The optional second model's review. target: a finding's name, or "<list>:<position>".
 const judge = z.object({
   model: z.string(),
   status: z.enum(["ok", "failed"]),
@@ -78,8 +75,7 @@ const insights = z.object({
   ),
   key_moments: z.array(z.object({ t: z.number(), type: z.string(), note: z.string() })),
   turns: z.array(liveTurn.omit({ turn_id: true })),
-  findings: findings.nullish(), // null or absent: analysed before findings existed
-  // Absent when the judge is off. As with quality, a bad block must not cost the rest of the call.
+  findings: findings.nullish(),
   judge: judge.optional().catch(undefined),
 });
 
@@ -133,7 +129,6 @@ const dashboard = z.object({
   ),
 });
 
-// FreeSWITCH rtp_audio_in_* stats of one leg; null when unavailable.
 const rtpStats = nullable(
   z.object({ stats: z.record(z.string(), z.number()), answered_s: z.number(), flaws_verified: z.boolean() }),
 );
@@ -165,7 +160,6 @@ const callDetail = z.object({
   insights: nullable(insights),
   live_turns: z.array(liveTurn),
   summary: nullable(z.string()),
-  // Bad quality data must not cost the rest of the call: it becomes "unavailable".
   quality: nullable(quality).catch(null),
 });
 
@@ -257,7 +251,6 @@ export function setLoggedOutHandler(handler: () => void) {
   onLoggedOut = handler;
 }
 
-// auto: the page asked by itself (event, reconnect, redirect), so the api must not extend the session.
 async function send(method: "GET" | "POST", url: string, body?: object, auto = false): Promise<Response> {
   const headers: Record<string, string> = {};
   if (auto) headers["X-Auto-Request"] = "1";

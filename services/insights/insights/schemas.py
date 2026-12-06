@@ -1,4 +1,4 @@
-"""JSON objects shared between services (docs/CONTRACTS.md, spec B.6.5 and B.6.8)."""
+"""JSON objects shared between services (docs/CONTRACTS.md)."""
 
 from typing import Annotated, Any, Literal
 
@@ -12,7 +12,6 @@ CallUuid = Annotated[str, Field(pattern=rf"^{UUID_RE.pattern}$")]
 Source = Annotated[str, Field(pattern=rf"^(softphone|scenario:{SCENARIO_ID_PATTERN})$", max_length=80)]
 Speaker = Literal["caller", "agent"]
 SentimentLabel = Literal["positive", "neutral", "negative"]
-# The nine emotion2vec+ classes.
 Tone = Literal["angry", "disgusted", "fearful", "happy", "neutral", "other", "sad", "surprised", "unknown"]
 Outcome = Literal["resolved", "unresolved", "escalated", "abandoned"]
 Trajectory = Literal["improved", "worsened", "flat"]
@@ -22,7 +21,6 @@ Count = Annotated[int, Field(ge=0)]
 ReasonCategory = Literal[
     "billing", "delivery", "account_access", "cancellation", "fraud", "technical_fault", "other"
 ]
-# "quoted" means the words are in that turn, not that they justify the finding.
 Evidence = Literal["quoted", "unsupported", "no_line", "not_found", "not_applicable", "failed"]
 Answer = Literal["yes", "not_found", "not_applicable"]
 MomentType = Literal["frustration", "escalation", "resolution", "confusion"]
@@ -39,16 +37,14 @@ ReviewReason = Literal[
 ]
 TraceStep = StepName | Literal["transcription", "tone", "judge"]
 
-# Bounds on model and transcript text. Code that builds these types caps the values first, because a
-# ValidationError would quote the text and fail the call.
 MAX_TURN_ID = 32
 MAX_WHY = 200
-MAX_NOTE = 1000  # finding text, note and scorecard item
-MAX_WORDS = 2000  # one quote
+MAX_NOTE = 1000
+MAX_WORDS = 2000
 MAX_ERROR = 4000
-MAX_TRACE_TEXT = 100_000  # one prompt message or reply
-MAX_QUOTES = 10  # per finding
-MAX_FINDINGS = 20  # next steps, key moments, scorecard items
+MAX_TRACE_TEXT = 100_000
+MAX_QUOTES = 10
+MAX_FINDINGS = 20
 MAX_PROMPT_MESSAGES = 8
 MAX_QUOTE_CHECKS = 100
 MAX_TRACE_RECORDS = 32
@@ -101,7 +97,7 @@ class TapStats(_Model):
     reconnects: Count
     gaps: list[Gap]
     complete: bool
-    next_seq: Count | None = None  # absent in older files; null after a crash
+    next_seq: Count | None = None
 
 
 class Turn(_Model):
@@ -151,7 +147,7 @@ class Models(_Model):
 
 
 class Quote(_Model):
-    turn: Count  # index into Insights.turns
+    turn: Count
     words: WordsText
 
 
@@ -194,14 +190,13 @@ class Findings(_Model):
     needs_review: Annotated[list[ReviewReason], Field(max_length=8)]
 
 
-# The optional second model's review of the findings (JUDGE_MODEL).
 JudgeTarget = Annotated[
     str, Field(pattern=r"^(summary|reason|outcome|trajectory|(next_step|key_moment|scorecard):\d{1,2})$")
 ]
 
 
 class JudgeVerdict(_Model):
-    target: JudgeTarget  # index = position in the matching findings list
+    target: JudgeTarget
     verdict: Literal["agree", "disagree", "unsure"]
     why: Annotated[str, Field(max_length=MAX_NOTE)]
 
@@ -227,14 +222,12 @@ class Insights(_Model):
     turns: list[Turn]
     models: Models
     processing_ms: Count
-    findings: Findings | None = None  # None: analysed before findings existed
-    # Left out when None, so files and API responses do not change while the judge is off.
+    findings: Findings | None = None
     judge: Judge | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
-# trace.json and trace-failed.json (insights-worker): one record per step attempt.
 class QuoteCheck(_Model):
-    turn: Annotated[str, Field(max_length=MAX_TURN_ID)]  # the id the model gave, which may not exist
+    turn: Annotated[str, Field(max_length=MAX_TURN_ID)]
     words: WordsText
     ok: bool
     why: Annotated[str, Field(max_length=MAX_WHY)] | None
@@ -246,7 +239,7 @@ class TraceRecord(_Model):
     model: Annotated[str, Field(max_length=MAX_WHY)]
     prompt: Annotated[list[dict[str, TraceText]], Field(max_length=MAX_PROMPT_MESSAGES)] | None
     reply: TraceText | None
-    parsed: Annotated[dict[str, Any], Field(max_length=50)] | None  # nested values: capped by TraceLog
+    parsed: Annotated[dict[str, Any], Field(max_length=50)] | None
     started_at: AwareDatetime
     duration_ms: Count
     prompt_tokens: Count | None
@@ -263,7 +256,6 @@ class Trace(_Model):
     records: Annotated[list[TraceRecord], Field(max_length=MAX_TRACE_RECORDS)]
 
 
-# quality.json (insights-worker) and rtp-<leg>.json (rec-controller); docs/QUALITY.md.
 Dbfs = Annotated[float, Field(ge=-100, le=0)]
 QualityFlag = Literal["no_signal", "low_level", "high_level", "clipping", "noisy"]
 
@@ -292,7 +284,6 @@ class AudioQuality(_Model):
     talk_over_s: Seconds
 
 
-# The rtp_audio_<name> channel variables of FreeSWITCH v1.11.4 (switch_core_media.c set_stats).
 RtpStatName = Literal[
     "in_raw_bytes", "in_media_bytes", "in_packet_count", "in_media_packet_count", "in_skip_packet_count",
     "in_jitter_packet_count", "in_dtmf_packet_count", "in_cng_packet_count", "in_flush_packet_count",

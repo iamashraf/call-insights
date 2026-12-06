@@ -87,7 +87,7 @@ def test_put_for_unknown_call_is_filled_from_metadata(env: Any) -> None:
     assert env.put() == 204
     call = detail(env)["call"]
     assert (call["source"], call["duration"], call["status"]) == ("scenario:billing-dispute", 120, "ready")
-    assert detail(env)["insights"] is None  # no insights.json: not an error
+    assert detail(env)["insights"] is None
 
 
 def test_list_filters_orders_and_limits(env: Any) -> None:
@@ -126,7 +126,6 @@ def test_redelivered_utterance_keeps_its_scores(env: Any) -> None:
     assert env.event("turn_scored", scored) == 204
     assert utterance(env) == 204
     assert detail(env)["live_turns"][0]["sentiment"] == -0.5
-    # The same id with other words is another turn: the old scores do not belong to it.
     assert utterance(env, text="something else") == 204
     assert detail(env)["live_turns"][0]["sentiment"] is None
 
@@ -171,7 +170,7 @@ def test_audio_streams_with_ranges(env: Any) -> None:
     env.start()
     env.storage.put(f"{env.PREFIX}/baseline-stereo.wav", bytes(range(100)))
     url = f"/api/calls/{env.UUID}/audio"
-    assert env.public.get(url).status_code == 404  # still in progress
+    assert env.public.get(url).status_code == 404
     env.end()
 
     r = env.public.get(url)
@@ -190,7 +189,7 @@ def test_audio_falls_back_to_tap_file_only_once_processing_is_over(env: Any, fin
     env.end()
     env.storage.put(f"{env.PREFIX}/tap-stereo.wav", b"tap")
     url = f"/api/calls/{env.UUID}/audio"
-    assert env.public.get(url).status_code == 404  # the tap file may still be being written
+    assert env.public.get(url).status_code == 404
     env.event(finish, {} if finish == "insights_ready" else {"reason": "x"})
     assert env.public.get(url).content == b"tap"
 
@@ -252,7 +251,7 @@ def test_put_stores_new_fields_and_a_rerun_overwrites_all_of_them(env: Any) -> N
     assert (call["reason_category"], call["needs_review"], call["analysis_version"]) == ("billing", True, 2)
     assert env.put(**{**V2, "needs_review": []}) == 204
     assert detail(env)["call"]["needs_review"] is False
-    assert env.put() == 204  # an older worker: nothing stale stays
+    assert env.put() == 204
     row = env.store.get(env.UUID)
     assert (row.reason_category, row.needs_review, row.review_reasons, row.scorecard) == (None,) * 4
 
@@ -299,13 +298,12 @@ def test_calls_filter_by_reason_review_day_and_scorecard(env: Any) -> None:
         assert r.status_code == 200, r.text
         return [c["uuid"] for c in r.json()]
 
-    assert uuids("reason=billing&limit=1") == [env.UUID]  # filtered first, then limited
+    assert uuids("reason=billing&limit=1") == [env.UUID]
     assert uuids("reason=fraud") == []
     assert uuids("needs_review=true") == [env.UUID]
     assert uuids("needs_review=false") == []
     assert uuids("outcome=resolved") == [env.UUID]
     assert uuids("day=2026-12-02") == [env.UUID]
-    # The day filter lists what the day chart counts: `other` has no sentiment yet.
     assert uuids("day=2026-12-03") == []
     assert uuids("scorecard_missed=identity_checked") == [env.UUID]
     assert uuids("scorecard_missed=empathy_shown") == []
@@ -334,16 +332,16 @@ def test_trace_needs_a_session_and_returns_both_files(env: Any) -> None:
     assert env.public.get(url).status_code == 401
     assert env.public.get("/api/calls/not-a-uuid/trace").status_code == 401
     env.login()
-    assert env.public.get(url).status_code == 404  # unknown call
+    assert env.public.get(url).status_code == 404
     assert env.public.get("/api/calls/not-a-uuid/trace").status_code == 422
     assert env.public.get("/api/calls/..%2F..%2Fetc/trace").status_code in (404, 422)
     env.start()
     assert env.public.get(url).json() == {"trace": None, "failed_trace": None}
     env.storage.put(f"{env.PREFIX}/trace-failed.json", trace_file("2026-12-02T10:05:00Z", "failed"))
-    body = env.public.get(url).json()  # only the failed one
+    body = env.public.get(url).json()
     assert body["trace"] is None and body["failed_trace"]["result"] == "failed"
     env.storage.put(f"{env.PREFIX}/trace.json", trace_file("2026-12-02T10:00:00Z"))
-    body = env.public.get(url).json()  # a failed rerun, newer than the results
+    body = env.public.get(url).json()
     assert body["trace"] == json.loads(trace_file("2026-12-02T10:00:00Z"))
     assert body["failed_trace"]["started_at"] == "2026-12-02T10:05:00Z"
 
@@ -352,7 +350,6 @@ def test_trace_needs_a_session_and_returns_both_files(env: Any) -> None:
 def test_a_failed_trace_that_is_not_newer_is_left_out(env: Any, later: str) -> None:
     env.login()
     env.start()
-    # As strings "...00Z" sorts after "...00.5Z": the times must be compared as times.
     env.storage.put(f"{env.PREFIX}/trace-failed.json", trace_file("2026-12-02T10:05:00Z", "failed"))
     env.storage.put(f"{env.PREFIX}/trace.json", trace_file(later))
     body = env.public.get(f"/api/calls/{env.UUID}/trace").json()

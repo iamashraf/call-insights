@@ -1,8 +1,6 @@
 #!/bin/sh
-# Checks that scripts/module-src.sh exports exactly the pinned mod_audio_tap commit.
-# Runs on the Mac against a throwaway git repo (no containers).
 set -u
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE # set inside git hooks; they would redirect every git below
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 fail=0
 here=$(cd "$(dirname "$0")/../.." && pwd)
 t=$(mktemp -d)
@@ -18,7 +16,6 @@ echo pinned > "$t/clone/mod.c"; echo rules > "$t/clone/mk/a.mk"
 g add . && g commit -qm one
 pin=$(g rev-parse HEAD)
 g tag -am v1 v1; tagid=$(g rev-parse v1)
-# The clone moves on and gets dirty; none of this may reach the export.
 echo later > "$t/clone/later.c"; g add later.c && g commit -qm two
 echo dirty > "$t/clone/mod.c"; echo junk > "$t/clone/untracked.c"
 before=$(g status --porcelain; g rev-parse HEAD)
@@ -27,7 +24,6 @@ repo="$t/repo"; out="$repo/build/mod_audio_tap"
 mkdir -p "$repo/scripts" "$repo/freeswitch"
 cp "$here/scripts/module-src.sh" "$repo/scripts/"
 
-# run <pin file content> [AUDIO_TAP_SRC]; sets rc and msg. Runs from / so no path depends on cwd.
 run() {
   echo "$1" > "$repo/freeswitch/mod_audio_tap.commit"
   msg=$(cd / && AUDIO_TAP_SRC=${2-../clone} sh "$repo/scripts/module-src.sh" 2>&1); rc=$?
@@ -46,7 +42,6 @@ run "$pin" "$t/clone"
 [ $rc = 0 ] && [ ! -e "$out/stale.c" ] && ok "absolute AUDIO_TAP_SRC; stale file removed" \
   || bad "absolute AUDIO_TAP_SRC; stale file removed"
 
-# refused <name> <message part> <pin> [src]: fails, says why, and leaves no export behind.
 refused() {
   name=$1 want=$2; shift 2
   run "$pin"; run "$@"

@@ -41,10 +41,10 @@ from insights_worker.trace import TraceLog
 
 logger = logging.getLogger(__name__)
 
-_REPLY_ROOM = 1024  # tokens
-_SENTIMENT_ROOM_PER_TURN = 10  # tokens; the sentiment reply costs about 9 a turn
-_CHARS_PER_TOKEN = 3  # measured 3.2 on a JSON transcript; rounding down overestimates tokens
-_MAX_LISTED = 10  # errors or failed quotes named in a retry
+_REPLY_ROOM = 1024
+_SENTIMENT_ROOM_PER_TURN = 10
+_CHARS_PER_TOKEN = 3
+_MAX_LISTED = 10
 
 
 class ModelQuote(BaseModel):
@@ -52,13 +52,12 @@ class ModelQuote(BaseModel):
     words: str
 
 
-Needed = list[tuple[str, str]]  # (turn id, words) a reply must prove; ("", "") means one is missing
+Needed = list[tuple[str, str]]
 
 
 def _schema_error(e: ValidationError) -> str:
     """Places and messages only. `loc` can hold model keys: for the trace and the retry, never a log."""
     errors = e.errors(include_input=False, include_url=False, include_context=False)
-    # Redact before cutting: a cut number could slip past redact().
     return redact("; ".join(
         f"{'.'.join(map(str, x['loc'])) or 'reply'}: {x['msg']}" for x in errors[:_MAX_LISTED]
     ))[:MAX_ERROR]
@@ -98,11 +97,8 @@ async def run_step[T: BaseModel](
         reply: clients.ChatReply | None = None
         parsed: T | None = None
         checks: list[QuoteCheck] = []
-        error: str | None = None  # for the trace
-        failure: str | None = None  # a class name, for the log
-        # Ollama cuts an over-long prompt silently and reports the cut count, so estimate before sending.
-        # shortcut: chars/token is an estimate and the reply room a guess; use a tokenizer if calls get
-        # that long.
+        error: str | None = None
+        failure: str | None = None
         too_long = sum(len(m["content"]) for m in prompt) // _CHARS_PER_TOKEN >= clients.NUM_CTX - room
         try:
             if not too_long:
@@ -111,7 +107,7 @@ async def run_step[T: BaseModel](
             error = failure = type(e).__name__
         if too_long or (reply and (
             (reply.prompt_tokens or 0) >= clients.NUM_CTX - room
-            or (reply.prompt_tokens or 0) + (reply.reply_tokens or 0) >= clients.NUM_CTX  # reply was cut
+            or (reply.prompt_tokens or 0) + (reply.reply_tokens or 0) >= clients.NUM_CTX
         )):
             too_long = True
             error, failure = "transcript too long for the model context", "ContextLimit"
@@ -174,7 +170,7 @@ def _prompt(task: str, quoting: bool = True) -> str:
 
 
 def _cap(text: str, limit: int) -> str:
-    return redact(text)[:limit]  # redact first: a cut number could slip past redact()
+    return redact(text)[:limit]
 
 
 def _evidence(given: list[ModelQuote], texts: list[str]) -> tuple[Evidence, list[Quote]]:
@@ -192,9 +188,7 @@ def _needed(given: list[ModelQuote]) -> Needed:
     return [(q.turn, q.words) for q in given] or [("", "")]
 
 
-# Sentiment
 def _sentiment_schema(n: int) -> type[BaseModel]:
-    # One required property per turn, so structured output cannot skip or invent turns.
     scores = create_model("TurnSentiment", __base__=_Reply, **{f"t{i}": (Score, ...) for i in range(n)})  # type: ignore[call-overload]
     model: type[BaseModel] = create_model("SentimentReply", __base__=_Reply, turn_sentiment=(scores, ...))
     return model
@@ -219,11 +213,10 @@ async def sentiment(transcript: list[dict[str, str]], log: TraceLog) -> list[flo
     reply = await run_step("sentiment", _SENTIMENT, transcript, _sentiment_schema(len(transcript)), log)
     if reply is None:
         raise StepFailed("sentiment")
-    scores: BaseModel = getattr(reply, "turn_sentiment")  # noqa: B009 - a field of a built model
+    scores: BaseModel = getattr(reply, "turn_sentiment")  # noqa: B009
     return [getattr(scores, f"t{i}") for i in range(len(transcript))]
 
 
-# Summary
 class SummaryReply(_Reply):
     summary: str = Field(min_length=1)
 
@@ -236,7 +229,6 @@ async def summary(transcript: list[dict[str, str]], log: TraceLog) -> str | None
     return _cap(reply.summary, MAX_NOTE) if reply else None
 
 
-# Reason
 class ReasonReply(_Reply):
     category: ReasonCategory
     text: str = Field(min_length=1)
@@ -258,7 +250,6 @@ async def reason(transcript: list[dict[str, str]], texts: list[str], log: TraceL
     return ReasonFinding(evidence=evidence, quotes=kept, category=reply.category, text=text)
 
 
-# Outcome
 class OutcomeReply(_Reply):
     outcome: Outcome
     quotes: list[ModelQuote]
@@ -291,7 +282,6 @@ async def outcome(transcript: list[dict[str, str]], texts: list[str], log: Trace
     return OutcomeFinding(evidence=evidence, quotes=kept, value=reply.outcome)
 
 
-# Next steps
 class _NextStep(BaseModel):
     text: str
     quotes: list[ModelQuote]
@@ -323,7 +313,6 @@ async def next_steps(
     ]
 
 
-# Key moments
 class _Moment(BaseModel):
     type: MomentType
     note: str
@@ -363,7 +352,6 @@ async def key_moments(
     return found
 
 
-# Scorecard
 class _Score(BaseModel):
     answer: Answer
     quotes: list[ModelQuote]

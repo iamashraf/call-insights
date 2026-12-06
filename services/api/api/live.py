@@ -8,13 +8,12 @@ from typing import Any
 MAX_CLIENTS = 20
 QUEUE_SIZE = 500
 
-# None tells a client's sender to close the socket.
 Queue = asyncio.Queue[dict[str, Any] | None]
 
 
 class Hub:
     def __init__(self) -> None:
-        self.queues: dict[Queue, str] = {}  # queue -> the session token that opened it
+        self.queues: dict[Queue, str] = {}
 
     def full(self) -> bool:
         return len(self.queues) >= MAX_CLIENTS
@@ -42,7 +41,6 @@ class Hub:
     def publish(self, event: dict[str, Any]) -> None:
         for queue in list(self.queues):
             if queue.full():
-                # A client this far behind is dropped; it reconnects and refetches.
                 self._close(queue)
             else:
                 queue.put_nowait(event)

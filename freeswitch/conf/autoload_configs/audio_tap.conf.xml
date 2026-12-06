@@ -1,6 +1,3 @@
-<!-- mod_audio_tap. rec-controller starts taps (audio_tap <uuid> start default {...});
-     the dialplan does not. The module reads the bearer token from the audio_tap_token secret
-     file, so it is never in config or in a FreeSWITCH global variable. -->
 <configuration name="audio_tap.conf" description="mod_audio_tap">
   <settings>
     <param name="default-url" value="wss://tap-receiver:9300/tap"/>

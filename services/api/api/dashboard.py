@@ -19,7 +19,6 @@ def _mean(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
-# shortcut: aggregates every row in Python; move to SQL GROUP BY if calls reach tens of thousands.
 def build(rows: list[Call], labels: dict[str, str]) -> m.Dashboard:
     v2 = [r for r in rows if r.analysis_version == 2]
     outcomes = [(r.outcome, r.outcome_evidence) for r in rows if r.outcome is not None]
@@ -50,7 +49,6 @@ def build(rows: list[Call], labels: dict[str, str]) -> m.Dashboard:
         outcomes_known=len(outcomes),
         average_sentiment=_mean([score for _, score in scored]),
         sentiment_calls=len(scored),
-        # An older worker's result is stored as version 1: no categories either.
         not_categorised=sum(r.status == "ready" and r.analysis_version != 2 for r in rows),
         unknown_outcomes=sum(r.status == "ready" and r.outcome is None for r in rows),
         reasons=_bars(

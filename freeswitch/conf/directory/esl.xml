@@ -1,12 +1,6 @@
-<!-- ESL users (mod_event_socket.c parse_command "userauth": esl-password, esl-allowed-api,
-     esl-allowed-events, esl-allowed-log). Each list holds only what the client sends.
-     api/bgapi commands are checked by name, including eval/expand/bgapi nesting
-     (auth_api_command). That checks only names: esl-filter (freeswitch/esl-filter) allows
-     only the exact command lines each client sends. Each user has its own password. -->
 <include>
   <domain name="esl">
     <users>
-      <!-- services/rec_controller: audio_tap start, uuid_exists sweep; events from esl.py SUBSCRIBE. -->
       <user id="rec-controller">
         <params>
           <param name="esl-password" value="$${esl_password_rec}"/>
@@ -15,7 +9,6 @@
           <param name="esl-allowed-log" value="false"/>
         </params>
       </user>
-      <!-- services/scenario_runner: originate, uuid_kill on failure; events CHANNEL_ANSWER BACKGROUND_JOB. -->
       <user id="scenario-runner">
         <params>
           <param name="esl-password" value="$${esl_password_runner}"/>

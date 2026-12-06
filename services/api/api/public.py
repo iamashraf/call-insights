@@ -41,8 +41,6 @@ def add_public_routes(app: FastAPI, state: State) -> None:
 
     def require_session(request: Request) -> str:
         token = request.cookies.get(COOKIE, "")
-        # What the page asks for by itself must not keep an unattended session alive. The audio element
-        # cannot send headers and loads whenever a page is shown, so it never counts.
         touch = "x-auto-request" not in request.headers and not request.url.path.endswith("/audio")
         if not auth.check(token, touch=touch):
             raise HTTPException(401, "login required")
@@ -62,7 +60,6 @@ def add_public_routes(app: FastAPI, state: State) -> None:
 
     @app.post("/api/auth/login", dependencies=[Depends(same_origin)])
     async def login(body: m.Login, request: Request, response: Response) -> dict[str, str]:
-        # The ui proxy appends the browser's address; earlier entries are client-controlled.
         forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
         client = forwarded or (request.client.host if request.client else "unknown")
         if not auth.allow_attempt(client):
@@ -93,7 +90,6 @@ def add_public_routes(app: FastAPI, state: State) -> None:
     @api.get("/dashboard")
     async def overview() -> m.Dashboard:
         counted = dashboard.build(store.ready_calls(), deps.scorecard_labels)
-        # `calls` is every call, so unfinished and failed ones do not read as "no calls".
         return counted.model_copy(update={"calls": store.count_calls()})
 
     @api.get("/calls")
@@ -144,7 +140,6 @@ def add_public_routes(app: FastAPI, state: State) -> None:
         done = read(call, "trace.json", deps.parse_trace)
         failed = read(call, "trace-failed.json", deps.parse_trace)
         if done and failed:
-            # A later successful run leaves trace-failed.json behind: only a newer failure counts.
             started = datetime.fromisoformat
             if started(failed["started_at"]) <= started(done["started_at"]):
                 failed = None
@@ -153,9 +148,7 @@ def add_public_routes(app: FastAPI, state: State) -> None:
     @api.get("/calls/{uuid}/audio")
     async def audio(uuid: CallUuid) -> FileResponse:
         call = find(uuid)
-        # While the call runs the files are still being written.
         if call.status != "in_progress":
-            # The tap file may still be being written until the call's processing is over.
             names = AUDIO_FILES if call.status in ("ready", "failed") else AUDIO_FILES[:1]
             for name in names:
                 path = deps.storage.path(f"{call.storage_prefix}/{name}")
@@ -184,7 +177,7 @@ def add_public_routes(app: FastAPI, state: State) -> None:
             raise HTTPException(404, "no such scenario")
         try:
             return {"call_uuid": await deps.run_scenario(scenario_id)}
-        except Exception as exc:  # whatever went wrong, it is the runner's side
+        except Exception as exc:
             log.error("scenario run failed: %s", type(exc).__name__)
             raise HTTPException(502, "scenario runner failed") from exc
 
@@ -202,7 +195,6 @@ def add_public_routes(app: FastAPI, state: State) -> None:
             return
         with hub.subscribe(token) as queue:
             await ws.accept()
-            # A task group, so a cancelled connection takes both loops with it.
             async with anyio.create_task_group() as tasks:
 
                 async def send() -> None:
@@ -211,14 +203,13 @@ def add_public_routes(app: FastAPI, state: State) -> None:
                             event: dict[str, Any] | None = {}
                             with anyio.move_on_after(SESSION_RECHECK_S):
                                 event = await queue.get()
-                            # Watching does not extend the session.
                             if event is None or not auth.check(token, touch=False):
                                 await ws.close(1008)
                                 break
                             if event:
                                 await ws.send_json(event)
                     except (RuntimeError, WebSocketDisconnect):
-                        pass  # the client is already gone
+                        pass
                     tasks.cancel_scope.cancel()
 
                 async def drain() -> None:

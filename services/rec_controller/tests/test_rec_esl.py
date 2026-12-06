@@ -78,7 +78,7 @@ def test_password_cannot_inject_commands() -> None:
         b"no colon here\n\n",
         b"A: b\n" * 200 + b"\n",
         b"A: " + b"x" * 100_000 + b"\n\n",
-        b"Content-Length: 10\n\nabc",  # truncated body
+        b"Content-Length: 10\n\nabc",
         b"",
     ],
 )

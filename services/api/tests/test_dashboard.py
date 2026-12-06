@@ -86,7 +86,7 @@ def test_a_scorecard_cell_without_evidence_still_counts() -> None:
 def test_dashboard_route_needs_a_session_and_counts_every_call(env: Any) -> None:
     assert env.public.get("/api/dashboard").status_code == 401
     env.login()
-    env.start()  # in progress
+    env.start()
     failed = env.UUID.replace("0b6f9a52", "ffffffff")
     assert env.event("insights_failed", {"reason": "x"}, uuid=failed) == 204
     body = env.public.get("/api/dashboard").json()

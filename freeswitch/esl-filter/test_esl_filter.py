@@ -127,7 +127,7 @@ class AllowList(unittest.TestCase):
             self.assertFalse(ok("rec-controller", line, authed=False), line)
 
     def test_fuzz_mutations_of_valid_lines_are_refused(self) -> None:
-        rng = random.Random(1234)  # noqa: S311 - seeded so fuzz failures replay; not used for security
+        rng = random.Random(1234)  # noqa: S311
         alphabet = string.printable + "\x00\x7f\xff{}$&|;"
         for role, lines in (("rec-controller", REC_OK), ("scenario-runner", RUN_OK)):
             valid = set(lines)
@@ -145,11 +145,10 @@ class AllowList(unittest.TestCase):
                 if m in valid:
                     continue
                 if ok(role, m, authed):
-                    # A mutation may stay valid only where the grammar allows variable text.
                     self.assertTrue(_only_variable_part_changed(base, m), repr(m))
 
     def test_fuzz_random_bytes_never_pass_or_raise(self) -> None:
-        rng = random.Random(99)  # noqa: S311 - seeded so fuzz failures replay; not used for security
+        rng = random.Random(99)  # noqa: S311
         for _ in range(3000):
             n = rng.randrange(0, 300)
             line = "".join(chr(rng.randrange(0, 256)) for _ in range(n))
@@ -159,8 +158,6 @@ class AllowList(unittest.TestCase):
 
 
 def _only_variable_part_changed(base: str, m: str) -> bool:
-    # Password, uuid, scenario id and metadata values are variable; the result was checked by
-    # the same strict patterns, so it is a different but still well-formed command.
     return base.startswith(("userauth ", "bgapi uuid_", "bgapi audio_tap", "bgapi originate"))
 
 
@@ -232,7 +229,7 @@ class Proxy(unittest.IsolatedAsyncioTestCase):
         r, w = await asyncio.open_connection("127.0.0.1", self.port)
         async with asyncio.timeout(3):
             while await r.read(65536):
-                pass  # the upstream greeting may arrive; then EOF from the filter
+                pass
         w.close()
         self.assertEqual(self.seen, [])
 

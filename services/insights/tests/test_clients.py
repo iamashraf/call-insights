@@ -129,7 +129,7 @@ def test_chat_bad_envelope_does_not_leak(monkeypatch: pytest.MonkeyPatch) -> Non
     assert err.value.__cause__ is None and err.value.__context__ is None
     with pytest.raises(clients.LLMOutputError):
         asyncio.run(clients.chat_json([], Out))
-    assert len(calls) == 3  # chat_json still retries a bad envelope once
+    assert len(calls) == 3
 
 
 def test_chat_reply_repr_hides_content() -> None:
@@ -155,10 +155,10 @@ def test_chat_refuses_cloud_models_before_any_request(monkeypatch: pytest.Monkey
         return httpx.Response(200, json={"message": {"content": "{}"}})
 
     _mock(monkeypatch, handler)
-    with pytest.raises(clients.CloudModelError):  # the judge's model
+    with pytest.raises(clients.CloudModelError):
         asyncio.run(clients.chat([], Out, model=name))
     monkeypatch.setenv("OLLAMA_MODEL", name)
-    with pytest.raises(clients.CloudModelError):  # OLLAMA_MODEL, not retried or hidden by chat_json
+    with pytest.raises(clients.CloudModelError):
         asyncio.run(clients.chat_json([], Out))
     assert calls == []
 

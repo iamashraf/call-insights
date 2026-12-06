@@ -1,11 +1,7 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- Answers an INVITE, then waits for BYE. Contact comes from -key contact. Used as the
-     fake FreeSWITCH, and as -oocsf for the registered softphone (reg_hold.xml). -->
 <scenario name="fake freeswitch">
   <recv request="INVITE" crlf="true">
     <action>
-      <!-- Echoed back in X-Seen so the caller can check that forged headers were
-           stripped (uac_spoof.xml); this UAS never exits, so its own failures go unseen. -->
       <ereg regexp="spoofed" search_in="msg" assign_to="forged"/>
     </action>
   </recv>

@@ -35,7 +35,7 @@ def client_ssl(name: str | None = "freeswitch", cn: str | None = None) -> ssl.SS
     ctx = ssl.create_default_context()
     CA.configure_trust(ctx)
     if name:
-        CA.issue_cert(name, common_name=cn or name).configure_cert(ctx)  # as pki/issue.sh
+        CA.issue_cert(name, common_name=cn or name).configure_cert(ctx)
     return ctx
 
 
@@ -63,7 +63,7 @@ def run(storage: LocalStorage, scenario: Callable[[Dial, TapServer], Awaitable[N
             )
 
         try:
-            async with asyncio.timeout(60):  # a backstop: until() names what it waited for
+            async with asyncio.timeout(60):
                 await scenario(dial, tap)
         finally:
             await tap.close()
@@ -83,7 +83,7 @@ def frames_in_wav(storage: LocalStorage) -> int:
 
 async def until(cond: Callable[[], bool], what: str, within: float = 20) -> None:
     deadline = asyncio.get_running_loop().time() + within
-    while not cond():  # noqa: ASYNC110 - polling test state
+    while not cond():  # noqa: ASYNC110
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError(f"timed out after {within} s waiting for {what}")
         await asyncio.sleep(0.01)
@@ -122,7 +122,7 @@ def test_call_end_to_end(storage: LocalStorage) -> None:
         async with dial() as ws:
             assert ws.subprotocol == "audio-tap.v1"
             assert ws.response is not None
-            assert "Sec-WebSocket-Extensions" not in ws.response.headers  # no compression
+            assert "Sec-WebSocket-Extensions" not in ws.response.headers
             await ws.send(start_msg())
             await send(ws, 0, 1)
             await ws.send('{"type":"event","event":"dtmf","ts_ms":40,"digit":"5","duration_ms":160}')
@@ -141,7 +141,7 @@ def test_call_end_to_end(storage: LocalStorage) -> None:
         ({"token": "wrong"}, 401),
         ({"token": TOKEN + "x"}, 401),
         ({"name": "api"}, 403),
-        ({"cn": "api"}, 403),  # SAN matches, CN does not
+        ({"cn": "api"}, 403),
         ({"name": "api", "cn": "freeswitch"}, 403),
         ({"path": "/other"}, 404),
         ({"subprotocols": []}, 400),
@@ -160,7 +160,7 @@ def test_handshake_refused(storage: LocalStorage, kw: dict[str, Any], status: in
 
 def test_no_client_certificate_refused(storage: LocalStorage) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
-        with pytest.raises((OSError, InvalidMessage)):  # the TLS handshake fails; never an upgrade
+        with pytest.raises((OSError, InvalidMessage)):
             async with dial(name=None):
                 pytest.fail("connected without a client certificate")
 
@@ -370,7 +370,7 @@ def test_pause_events_and_unknown_messages(storage: LocalStorage) -> None:
             await ws.send('{"type":"event","event":"pause","ts_ms":20}')
             await ws.send('{"type":"later","x":1}')
             await ws.send('{"type":"event","event":"resume","ts_ms":1020}')
-            await ws.send(frame(1, ts=1020, flags=1))  # the first frame after a resume has the gap flag
+            await ws.send(frame(1, ts=1020, flags=1))
             await ws.send('{"type":"stop","reason":"hangup"}')
             await until(lambda: done(storage), "final tap-stats.json")
         assert stats(storage)["frames_missing"] == 0
@@ -419,7 +419,7 @@ def test_slow_disk_work_does_not_stall_other_taps(
     def blocking(self: CallSession, *args: Any) -> Any:
         if UUID in str(self._wav_path):
             entered.set()
-            stalled.append(not release.wait(2))  # True: nothing else ran to release us
+            stalled.append(not release.wait(2))
         return real(self, *args)
 
     monkeypatch.setattr(CallSession, slow, blocking)
@@ -523,7 +523,7 @@ def test_stop_with_a_lost_tail_counts_it_as_missing(storage: LocalStorage) -> No
         async with dial() as ws:
             await ws.send(start_msg())
             await send(ws, *range(10))
-            await ws.send(stop(10, 5))  # the 1 s drain at stop left 5 queued
+            await ws.send(stop(10, 5))
             await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 10
         expected = {"frames_received": 10, "frames_missing": 5, "gaps": [{"at_ms": 200, "len_ms": 100}]}
@@ -537,8 +537,7 @@ def test_frames_lost_on_a_dead_connection_count_at_a_stop_with_no_frames(storage
         async with dial() as ws:
             await ws.send(start_msg())
             await send(ws, *range(10))
-        await on_disk(storage, 10)  # a takeover drops frames the old connection has not read
-        # the module wrote 10..14 to the dead connection; 15..19 were still queued at stop
+        await on_disk(storage, 10)
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=14))
             await ws.send(stop(15, 5))
@@ -553,11 +552,11 @@ def test_frames_lost_on_a_dead_connection_count_at_a_stop_with_no_frames(storage
 @pytest.mark.parametrize(
     ("sent", "dropped"),
     [
-        (10, 5),  # the 5 dropped mid-call are the seq hole already counted: not counted twice
-        ("x", 5),  # unknown counts: the stop is trusted as before
+        (10, 5),
+        ("x", 5),
         (None, None),
         (-1, 0),
-        (2, 0),  # fewer than arrived: nothing to add
+        (2, 0),
     ],
 )
 def test_stop_counts_add_nothing_when_no_tail_is_lost(
@@ -596,12 +595,12 @@ def test_gap_flag_frames_are_accepted(storage: LocalStorage) -> None:
         async with dial() as ws:
             await ws.send(start_msg())
             await send(ws, 0)
-            await ws.send(frame(5, flags=1))  # after an overrun
-        await on_disk(storage, 6)  # before the takeover
+            await ws.send(frame(5, flags=1))
+        await on_disk(storage, 6)
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=5))
-            await ws.send(frame(6, flags=1))  # first frame after a reconnect
-            await ws.send(stop(3, 4))  # seqs 1..4 were the overrun
+            await ws.send(frame(6, flags=1))
+            await ws.send(stop(3, 4))
             await until(lambda: done(storage), "final tap-stats.json")
         assert stats(storage) | {"frames_received": 3, "frames_missing": 4, "complete": True} == stats(
             storage
@@ -642,7 +641,7 @@ def test_events_other_than_pause_change_nothing(storage: LocalStorage) -> None:
                 await ws.send(json.dumps({"type": "event", "event": event, "ts_ms": 20}))
             await ws.send('{"type":"event","event":"hold","ts_ms":null}')
             await ws.send('{"type":"event","event":"dtmf","ts_ms":20,"digit":"5","duration_ms":160}')
-            await send(ws, 1)  # still open: the frame is written
+            await send(ws, 1)
             await ws.send(stop(2, 0))
             await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 2
@@ -666,7 +665,7 @@ def test_sip_hold_time_is_absent_from_the_tap(storage: LocalStorage) -> None:
             await send(ws, *range(50))
             await ws.send('{"type":"event","event":"hold","ts_ms":1000}')
             await ws.send('{"type":"event","event":"unhold","ts_ms":1000}')
-            await send(ws, *range(50, 100))  # ts 1000..1980: the held wall time does not show
+            await send(ws, *range(50, 100))
             await ws.send(stop(100, 0))
             await until(lambda: done(storage), "final tap-stats.json")
         assert frames_in_wav(storage) == 100
@@ -691,7 +690,7 @@ def test_resume_replayed_after_grace_is_not_loss(storage: LocalStorage) -> None:
         await until(lambda: done(storage), "final tap-stats.json")
         async with dial() as ws:
             await ws.send(start_msg(resumed=True, last_seq=0))
-            await ws.send('{"type":"event","event":"resume","ts_ms":60020}')  # replayed after start
+            await ws.send('{"type":"event","event":"resume","ts_ms":60020}')
             await ws.send(frame(1, ts=60020, flags=1))
             await ws.send(stop(2, 0))
             await until(
@@ -712,7 +711,7 @@ def test_receiver_restart_then_stop_with_no_frame_counts_the_lost_frames(storage
 
     async def after(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
-            await ws.send(start_msg(resumed=True, last_seq=7))  # 5..7 went to the dying receiver
+            await ws.send(start_msg(resumed=True, last_seq=7))
             await ws.send(stop(8, 0))
             await until(
                 lambda: done(storage) and stats(storage)["complete"] is True, "complete final tap-stats.json"
@@ -729,12 +728,11 @@ def test_receiver_restart_mid_call(storage: LocalStorage) -> None:
             await ws.send(start_msg())
             await send(ws, *range(5))
             await on_disk(storage, 5)
-            await tap.close()  # the receiver stops; the call goes on
+            await tap.close()
         assert stats(storage)["complete"] is False
 
     async def after(dial: Dial, tap: TapServer) -> None:
         async with dial() as ws:
-            # frames 5..7 went to the dying receiver and are not resent
             await ws.send(start_msg(resumed=True, last_seq=7))
             await ws.send(frame(8, flags=1))
             await send(ws, 9)

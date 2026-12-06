@@ -1,11 +1,8 @@
-// Network stats per leg and audio measures per channel (docs/QUALITY.md). Missing data says
-// "unavailable"; there is no overall score.
 import type { ChannelQuality, Quality } from "../api";
 import { clock } from "../format";
 import styles from "../styles.module.css";
 
 const UNAVAILABLE = "unavailable";
-// The thresholds behind each flag, as in insights_worker/quality.py.
 const FLAG_NOTE = new Map([
   ["low_level", "below -36 dBFS"],
   ["high_level", "above -16 dBFS"],
@@ -15,12 +12,9 @@ const FLAG_NOTE = new Map([
 
 const percent = (share: number) => `${String(Number((share * 100).toFixed(2)))}%`;
 
-// Rows marked true can be FreeSWITCH's defaults (0 flaws, MOS 4.5) on a broken stream; they are
-// shown only when rec-controller verified them against the answered time.
 const NETWORK: [string, string, (v: number) => string, boolean][] = [
   ["Packets received", "in_media_packet_count", String, false],
   ["Lost or late packets (FreeSWITCH flaws)", "in_flaw_total", String, true],
-  // A burst-weighted figure, not lost / received, printed with two decimals: shown as reported.
   ["FreeSWITCH loss estimate", "in_jitter_loss_rate", (v) => v.toFixed(2), true],
   ["Jitter variance, largest", "in_jitter_max_variance", (v) => `${String(v)} ms²`, false],
   ["Mean packet interval", "in_mean_interval", (v) => `${String(v)} ms`, false],

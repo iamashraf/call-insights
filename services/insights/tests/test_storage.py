@@ -108,7 +108,7 @@ def test_find_call(tmp_path: Path) -> None:
     s = LocalStorage(tmp_path)
     assert s.find_call(UUID) is None
     s.put(f"junk/{UUID}/metadata.json", b"")
-    s.put(f"2026/12/01/{UUID}/tap-stereo.wav", b"")  # no metadata: not a finished call
+    s.put(f"2026/12/01/{UUID}/tap-stereo.wav", b"")
     s.put(f"2026/12/02/{UUID}/metadata.json", b"")
     assert s.find_call(UUID) == f"2026/12/02/{UUID}"
     with pytest.raises(ValueError):

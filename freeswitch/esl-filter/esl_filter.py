@@ -22,13 +22,10 @@ from dataclasses import dataclass
 
 MAX_FRAME = 4096
 MAX_CONNECTIONS = 16
-# A client that has not sent a valid userauth within this many seconds is dropped.
 AUTH_TIMEOUT_S = 10.0
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-# Characters of the ESL user passwords scripts/secrets.sh generates.
 LOGIN_CHARS = r"[A-Za-z0-9]{16,128}"
 SCENARIO_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-# rec_controller/controller.py _argument() keeps only these characters; call_started_at is ISO 8601.
 META_VALUE = re.compile(r"[A-Za-z0-9._+@:~%!*()-]{0,256}")
 META_KEYS = {"call_source", "caller", "callee", "sip_call_id", "call_started_at"}
 _TAP_EVENTS = ("connect", "connect_failed", "disconnect", "reconnect", "overrun", "server_message", "stopped")
@@ -88,7 +85,6 @@ def _tap_ok(line: str, cfg: Config) -> bool:
         return False
     if not all(isinstance(v, str) and META_VALUE.fullmatch(v) for v in meta.values()):
         return False
-    # Canonical form only: the exact serialization rec-controller produces.
     return json.dumps(obj, separators=(",", ":")) == arg
 
 
@@ -179,7 +175,6 @@ async def _session(
                 break
             line = parse_frame(frame)
             if line is None or not allowed(role, line, authed, cfg, originated):
-                # The first word only: userauth lines carry the password.
                 word = (line or "").split(" ", 1)[0][:32]
                 log.warning("refused a command from %s (%s); closing", role, word or "malformed frame")
                 break

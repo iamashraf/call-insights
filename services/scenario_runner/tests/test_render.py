@@ -25,7 +25,7 @@ SCENARIO = Scenario.model_validate(
 
 def synth(voice: str, text: str) -> tuple[int, np.ndarray]:
     level = 1000 if voice == "c-voice" else 2000
-    return 16000, np.full(16000, level, dtype=np.int16)  # one second
+    return 16000, np.full(16000, level, dtype=np.int16)
 
 
 def read(path: Path) -> np.ndarray:
@@ -37,7 +37,7 @@ def read(path: Path) -> np.ndarray:
 def test_timelines(tmp_path: Path) -> None:
     render.render(SCENARIO, tmp_path, synth)
     caller, agent = read(tmp_path / "demo/caller.wav"), read(tmp_path / "demo/agent.wav")
-    assert len(caller) == len(agent) == 8000 * 7 // 2  # 1 lead + 1 + 0.5 pause + 1
+    assert len(caller) == len(agent) == 8000 * 7 // 2
     assert not caller[:8000].any() and not agent[:8000].any()
     assert abs(int(agent[12000]) - 2000) < 20 and not caller[8000:16000].any()
     assert abs(int(caller[24000]) - 1000) < 20 and not agent[20000:].any()

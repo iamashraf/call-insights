@@ -7,7 +7,6 @@ import styles from "../styles.module.css";
 import { useLatest } from "../useLatest";
 import CallsList from "./CallsList";
 
-/** The filter lives in the address, so Back works and a filtered view can be linked. Other parameters are ignored. */
 function readFilter(params: URLSearchParams): CallFilter {
   const texts = ["reason", "outcome", "day", "scorecard_missed"].flatMap((key) => {
     const value = params.get(key);
@@ -51,7 +50,6 @@ type ChartProps = Pick & {
   children: ReactNode;
 };
 
-/** The drawing is for the eye and the mouse; the buttons under it carry the same values and filters. */
 function Chart({ id, title, points, notes, pressed, toggle, children }: Omit<ChartProps, "series">) {
   return (
     <section className={styles.card} aria-labelledby={id}>
@@ -121,7 +119,6 @@ function Charts({ data, ...pick }: Pick & { data: Numbers }) {
     text: `${label(o.key)}, ${callCount(o.count)}${unsupported(o.unsupported)}`,
     filter: { outcome: o.key },
   }));
-  // Days are UTC dates from the api, shown as sent so that no time zone can move them.
   const days = data.sentiment_by_day.map((d) => ({
     name: d.day,
     value: d.average,

@@ -1,7 +1,4 @@
 #!/bin/sh
-# Runs host-proxy/nginx.conf in an nginx container (same hardening as the stack) with a
-# throwaway CA and checks it with tests/e2e/proxy_check.py, which stubs Ollama and whisper.
-# Runs on the Mac with podman. usage: sh tests/e2e/test_host_proxy.sh
 set -u
 cd "$(dirname "$0")/../.."
 PODMAN=${PODMAN:-podman}

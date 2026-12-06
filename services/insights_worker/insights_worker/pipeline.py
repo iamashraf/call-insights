@@ -1,4 +1,4 @@
-"""Post-call analysis (spec B.6.5): ASR, redaction, tone, seven model steps, derived numbers."""
+"""Post-call analysis: ASR, redaction, tone, seven model steps, derived numbers."""
 
 import asyncio
 import logging
@@ -40,14 +40,13 @@ from insights_worker.trace import TraceLog
 logger = logging.getLogger(__name__)
 
 MERGE_GAP_S = 1.0
-MAX_FAILED_IN_A_ROW = 3  # whisper is down or hung: stop instead of timing out on every utterance
-MAX_SKIPPED = 0.10  # share of utterances that may be skipped before the transcript counts as broken
-MIN_ASR_BYTES = 32000  # 1 s at 16 kHz s16le; some whisper builds return nothing for shorter audio
+MAX_FAILED_IN_A_ROW = 3
+MAX_SKIPPED = 0.10
+MIN_ASR_BYTES = 32000
 MIN_TONE_S = 1.0
-TONE_TIMEOUT_S = 120.0  # per clip; a hung model must not hold the queue
-THRESHOLD = 0.25  # sentiment label and trajectory dead band
+TONE_TIMEOUT_S = 120.0
+THRESHOLD = 0.25
 MISMATCH_TONES = {"angry", "sad", "disgusted"}
-# Empty, or exactly one whisper marker such as [BLANK_AUDIO], (music) or *sighs*.
 _NON_SPEECH = re.compile(r"\s*(\[[^\[\]]*\]|\([^()]*\)|\*[^*]*\*)?\s*")
 
 @dataclass
@@ -72,24 +71,20 @@ class _Asr:
     error: Exception | None = None
 
     def fail(self, why: str) -> RuntimeError:
-        # Class only, raised `from None`: a whisper error text can quote the transcript; this is logged.
         return RuntimeError(f"{why}; last error {type(self.error).__name__}")
 
 
 async def _transcribe(speaker: Speaker, pcm: bytes, asr: _Asr) -> list[_Piece]:
     """Pieces of one channel. An utterance that fails twice is skipped and counted in `asr`."""
-    # One whisper request per utterance: on a whole channel whisper invents text in long
-    # silences and misplaces segment times.
     pieces: list[_Piece] = []
     for start, utt in await asyncio.to_thread(utterances, pcm):
         asr.sent += 1
         wav = audio.wav_bytes(utt.ljust(MIN_ASR_BYTES, b"\0"))
         for attempt in (1, 2):
             try:
-                # Raw text; redaction runs after merging so numbers split across segments are caught.
                 segments = await clients.transcribe(wav, redacted=False)
                 break
-            except Exception as e:  # noqa: BLE001 - one bad utterance must not lose the call
+            except Exception as e:  # noqa: BLE001
                 logger.warning("whisper attempt %d failed at %.2f s: %s", attempt, start, type(e).__name__)
                 asr.error = e
         else:
@@ -99,7 +94,7 @@ async def _transcribe(speaker: Speaker, pcm: bytes, asr: _Asr) -> list[_Piece]:
                 raise asr.fail(f"{asr.in_a_row} utterances in a row failed transcription") from None
             continue
         asr.in_a_row = 0
-        length = len(utt) / 32000  # segment times past the real audio fall in the padding
+        length = len(utt) / 32000
         pieces += [
             _Piece(start + min(max(s.start, 0), length), start + min(max(s.end, s.start, 0), length),
                    speaker, s.text.strip())
@@ -232,9 +227,8 @@ async def analyze(meta: Metadata, baseline_wav: bytes, log: TraceLog) -> Insight
     pieces: list[_Piece] = []
     asr = _Asr()
     try:
-        for speaker, pcm in channels.items():  # one at a time: the Mac's GPU is shared
+        for speaker, pcm in channels.items():
             pieces += await _transcribe(speaker, pcm, asr)
-        # A transcript with gaps is not published as complete.
         if asr.failed > MAX_SKIPPED * asr.sent:
             raise asr.fail(f"{asr.failed} of {asr.sent} utterances failed transcription") from None
     except Exception as e:
@@ -261,7 +255,6 @@ async def analyze(meta: Metadata, baseline_wav: bytes, log: TraceLog) -> Insight
                 try:
                     result = await asyncio.wait_for(tone.classify_async(clip), TONE_TIMEOUT_S)
                 except TimeoutError:
-                    # The one tone thread is still busy, so every later clip would time out too.
                     tone_error = "TimeoutError"
                     logger.warning("tone timed out; tones are unknown", extra={"call_uuid": meta.call_uuid})
         tones.append(result)
@@ -269,7 +262,6 @@ async def analyze(meta: Metadata, baseline_wav: bytes, log: TraceLog) -> Insight
     counts = {"clips": clips, "unknown": unknown}
     _record(log, "tone", tone.MODEL_NAME, step_at, step_started, counts, tone_error)
 
-    # Unfiltered, so turn id tN is position N in `turns` (quotes map back by position).
     transcript = [
         {"id": f"t{i}", "speaker": p.speaker, "tone": tones[i][0], "text": p.text}
         for i, p in enumerate(merged)

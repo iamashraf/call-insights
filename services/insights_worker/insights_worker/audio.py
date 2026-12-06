@@ -6,9 +6,9 @@ import wave
 import numpy as np
 
 RATE = 16000
-MAX_SECONDS = 3600  # the file is input: bound memory use
-MAX_BYTES = MAX_SECONDS * 48000 * 4 + 65536  # largest accepted WAV, checked before reading
-CHUNK = 1 << 18  # output samples resampled at once: the float working arrays are many times larger
+MAX_SECONDS = 3600
+MAX_BYTES = MAX_SECONDS * 48000 * 4 + 65536
+CHUNK = 1 << 18
 
 
 def _to_16k(x: np.ndarray, rate: int) -> bytes:
@@ -19,8 +19,6 @@ def _to_16k(x: np.ndarray, rate: int) -> bytes:
             step = rate // RATE
             out[a:b] = x[a * step : b * step].reshape(-1, step).mean(axis=1)
         else:
-            # shortcut: linear interpolation, fine for upsampling 8 kHz telephony; use a proper
-            # polyphase resampler if recordings at 44.1/48 kHz-family odd rates ever appear.
             at = np.arange(a, b) * rate / RATE
             lo, hi = a * rate // RATE, min(int(at[-1]) + 2, len(x))
             out[a:b] = np.interp(at, np.arange(lo, hi), x[lo:hi])

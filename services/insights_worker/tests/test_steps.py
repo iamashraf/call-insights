@@ -156,7 +156,6 @@ def test_prompt_near_context_limit_fails_the_step(fake_chat: FakeChat) -> None:
 
 
 def test_transcript_over_context_fails_before_the_model_call(fake_chat: FakeChat) -> None:
-    # Ollama cuts such a prompt silently and reports the cut count, so the reply count cannot catch it.
     log = TraceLog(UUID)
     turns = [{"id": f"t{i}", "speaker": "caller", "text": "word " * 100} for i in range(50)]
     assert asyncio.run(run_step("outcome", "system", turns, Out, log)) is None
@@ -166,7 +165,6 @@ def test_transcript_over_context_fails_before_the_model_call(fake_chat: FakeChat
 
 
 def test_sentiment_reserves_reply_room_per_turn(fake_chat: FakeChat) -> None:
-    # The sentiment reply costs about 9 tokens a turn: 400 short turns fit a flat 1024-token room, not 4000.
     turns = [{"id": f"t{i}", "speaker": "caller", "text": "ok"} for i in range(400)]
     fake_chat.queue = [reply()]
     assert asyncio.run(run_step("outcome", "system", turns, Out, TraceLog(UUID))) is not None
@@ -209,7 +207,7 @@ def test_over_long_reply_is_capped_in_the_trace_only(
     fake_chat.queue = [reply(long, turn=long, note=long), reply(long, turn=long, note=long)]
     log = TraceLog(UUID)
     out = run(log)
-    assert out is not None and out.note == long  # the caller caps what it stores
+    assert out is not None and out.note == long
     record = log.records[1]
     assert record.reply is not None and len(record.reply) == MAX_TRACE_TEXT
     assert record.parsed is not None and len(record.parsed["note"]) == MAX_TRACE_TEXT

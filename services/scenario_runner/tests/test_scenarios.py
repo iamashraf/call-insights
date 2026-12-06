@@ -4,7 +4,7 @@ import pytest
 from scenario_runner.library import UnknownScenario, load
 
 SCENARIOS = Path(__file__).parents[3] / "scenarios"
-EXPECTED = {  # amendment 10 and spec B.6.8
+EXPECTED = {
     "billing-dispute": ("resolved", "improved"),
     "password-reset": ("resolved", "flat"),
     "cancel-service": ("unresolved", "worsened"),
@@ -24,7 +24,6 @@ def test_scenario(name: str) -> None:
     assert (s.expected.outcome, s.expected.trajectory) == EXPECTED[name]
     words = sum(len(t.text.split()) for t in s.turns)
     pauses = sum(t.pause_after_ms for t in s.turns) / 1000
-    # Calibrated against a real Piper render (95-107 s per scenario, about 2.9 words per second).
     assert 70 <= 1 + words / 2.9 + pauses <= 115, words
     assert {t.speaker for t in s.turns} == {"caller", "agent"}
 

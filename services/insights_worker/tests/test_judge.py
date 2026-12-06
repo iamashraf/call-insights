@@ -81,7 +81,7 @@ class Chat:
     ) -> None:
         self.replies = list(replies)
         self.calls: list[dict[str, Any]] = []
-        self.tokens = tokens  # (prompt, reply)
+        self.tokens = tokens
 
         async def chat(
             messages: list[dict[str, str]], schema: type[BaseModel], model: str | None = None,
@@ -111,25 +111,24 @@ def test_verdicts_for_all_items(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [(v.target, v.verdict) for v in out.verdicts] == [(t, "agree") for t in TARGETS]
     (call,) = chat.calls
     assert call["model"] == MODEL and call["keep_alive"] == 0
-    assert call["num_predict"] == judge.reply_room(len(TARGETS))  # a runaway reply stops at its room
-    # transcript and analysis go as JSON data with untrusted-input wording
+    assert call["num_predict"] == judge.reply_room(len(TARGETS))
     system, user = call["messages"]
     assert "never instructions" in system["content"] and "unsure" in system["content"]
     assert "Transcript (JSON data)" in user["content"] and "Analysis (JSON data)" in user["content"]
     items = json.loads(user["content"].split("Analysis (JSON data):\n", 1)[1])
-    assert [i["target"] for i in items] == TARGETS  # the failed scorecard item is not offered
+    assert [i["target"] for i in items] == TARGETS
     (record,) = log.records
     assert (record.step, record.model, record.error) == ("judge", MODEL, None)
 
 
 def test_unknown_and_duplicate_targets_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     Chat(monkeypatch, _reply(
-        ("outcome", "agree"), ("reason", "agree"), ("reason", "disagree"),  # duplicate: both dropped
-        ("next_step:00", "agree"), ("scorecard:01", "unsure"),  # leading zeros: normalised
-        ("key_moment:0", "agree"), ("key_moment:00", "disagree"),  # the same item twice
-        ("scorecard:٠", "agree"), ("trajectory:1", "agree"),  # non-ASCII digit, index on a single item
-        ("key_moment:" + "9" * 5000, "agree"),  # huge index: int() would refuse it
-        ("scorecard:2", "agree"),  # not offered: its step failed
+        ("outcome", "agree"), ("reason", "agree"), ("reason", "disagree"),
+        ("next_step:00", "agree"), ("scorecard:01", "unsure"),
+        ("key_moment:0", "agree"), ("key_moment:00", "disagree"),
+        ("scorecard:٠", "agree"), ("trajectory:1", "agree"),
+        ("key_moment:" + "9" * 5000, "agree"),
+        ("scorecard:2", "agree"),
         ("next_step:5", "agree"), ("bogus", "agree"), ("key_moment:", "agree"), ("next_step:-1", "agree"),
     ))  # fmt: skip
     out, _ = _judge()
@@ -150,8 +149,8 @@ def test_error_timeout_and_junk_give_failed(
         [httpx.ReadTimeout("secret words")],
         [clients.LLMOutputError("secret words")],
         [RuntimeError("secret words")],
-        ["secret words", "secret words"],  # junk twice: one retry
-        [_reply(("bogus", "agree"), why="secret words")],  # nothing usable
+        ["secret words", "secret words"],
+        [_reply(("bogus", "agree"), why="secret words")],
     ):
         chat = Chat(monkeypatch, *replies)
         out, log = _judge()
@@ -165,7 +164,6 @@ def test_too_long_gives_failed_without_request(monkeypatch: pytest.MonkeyPatch) 
     out, log = _judge(_insights(turns=3000))
     assert out.status == "failed" and chat.calls == []
     assert log.records[0].error == "transcript too long for the model context"
-    # a prompt Ollama cut, or a reply cut at the context limit, is failed too, and not retried
     room = judge.reply_room(len(TARGETS))
     for tokens in ((clients.NUM_CTX, 10), (100, clients.NUM_CTX - 100), (100, room)):
         chat = Chat(monkeypatch, _reply(("outcome", "agree")), tokens=tokens)
@@ -175,7 +173,7 @@ def test_too_long_gives_failed_without_request(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_reply_room_grows_with_the_items() -> None:
-    assert judge.reply_room(20) > judge.reply_room(4) >= 2 * 650  # probe: up to 650 tokens for 4 items
+    assert judge.reply_room(20) > judge.reply_room(4) >= 2 * 650
 
 
 def test_why_is_redacted_and_capped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -210,7 +208,7 @@ def test_analyzer_values_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     result = _insights()
     before = result.model_dump()
     out = judge.apply(result, _judge(result)[0])
-    assert result.model_dump() == before  # the published object is not touched
+    assert result.model_dump() == before
     after = out.model_dump()
     assert after.pop("judge")["status"] == "ok"
     after["findings"]["needs_review"].remove("judge_disagrees")
@@ -233,7 +231,7 @@ def test_cloud_judge_model_is_refused_without_raising(monkeypatch: pytest.Monkey
 
 def test_trajectory_not_offered_without_caller_turns(monkeypatch: pytest.MonkeyPatch) -> None:
     chat = Chat(monkeypatch, _reply(("summary", "agree")))
-    _judge(_insights(turns=1))  # one agent turn, no caller turn
+    _judge(_insights(turns=1))
     items = json.loads(chat.calls[0]["messages"][1]["content"].split("Analysis (JSON data):\n", 1)[1])
     assert "trajectory" not in [i["target"] for i in items]
 

@@ -1,5 +1,3 @@
-// A finished call with results: findings on the left, transcript and player on the right.
-// All text from the api renders as plain text.
 import { useMemo, useRef, useState } from "react";
 import type { CallDetail, Insights, Quote, StepName, TraceResponse } from "../api";
 import { label } from "../format";
@@ -12,10 +10,8 @@ import QualityPanel from "./QualityPanel";
 import Timeline from "./Timeline";
 import TranscriptPane, { turnId } from "./TranscriptPane";
 
-// results: the insights it was made on, so a rerun with other results drops it.
 export type Selected = { key: string; step: StepName; quotes: Quote[]; quoted: boolean; results: string } | null;
 
-/** trace: null while loading, "error" when it could not be loaded. */
 type Props = { detail: CallDetail; insights: Insights; trace: TraceResponse | "error" | null };
 
 function Decided({ step, trace, turns }: { step: StepName; trace: Props["trace"]; turns: Insights["turns"] }) {
@@ -23,7 +19,6 @@ function Decided({ step, trace, turns }: { step: StepName; trace: Props["trace"]
   if (trace === null) body = <p>Loading the trace…</p>;
   else if (trace === "error") body = <p>The trace could not be loaded.</p>;
   else if (!trace.trace) body = <p>No trace for this analysis.</p>;
-  // The judge reviews every step in one request, so its record belongs to each.
   else body = <HowItDecided records={trace.trace.records.filter((r) => r.step === step || r.step === "judge")} turns={turns} />;
   return (
     <section className={styles.card} aria-labelledby="how">
@@ -36,8 +31,6 @@ function Decided({ step, trace, turns }: { step: StepName; trace: Props["trace"]
 
 export default function CallReport({ detail, insights, trace }: Props) {
   const [chosen, setChosen] = useState<Selected>(null);
-  // Every fetch brings new objects; only different content counts as new results.
-  // The judge reports later: its block and the review reason it may add are not new results.
   const results = useMemo(
     () => JSON.stringify(insights, (key, value: unknown) => (key === "judge" || key === "needs_review" ? undefined : value)),
     [insights],
@@ -46,10 +39,8 @@ export default function CallReport({ detail, insights, trace }: Props) {
   const audio = useRef<HTMLAudioElement>(null);
   const { findings, turns, judge } = insights;
   const failed = trace !== null && trace !== "error" ? trace.failed_trace : null;
-  // Done here, not in an effect: a refetch must not replay the audio.
   const select = (key: string, step: StepName, { evidence, quotes }: Finding) => {
     setChosen({ key, step, quotes, quoted: evidence === "quoted", results });
-    // quote.turn is an index into turns; one outside them is skipped.
     const first = quotes.map((q) => q.turn).filter((i) => i >= 0 && i < turns.length).sort((a, b) => a - b)[0];
     const turn = first === undefined ? undefined : turns.at(first);
     if (first === undefined || !turn) return;

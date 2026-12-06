@@ -1,6 +1,4 @@
 #!/bin/sh
-# Checks freeswitch/entrypoint.sh with a stub freeswitch binary. Runs in any POSIX
-# container with openssl-free coreutils: sh tests/e2e/test_freeswitch_entrypoint.sh
 set -u
 fail=0
 ok() { echo "ok   $1"; }

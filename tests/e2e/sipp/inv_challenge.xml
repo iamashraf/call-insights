@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- INVITE [service] without credentials: expect a 407 challenge. -->
 <scenario name="invite challenged">
   <send retrans="500"><![CDATA[
 INVITE sip:[service]@kamailio SIP/2.0

@@ -1,4 +1,3 @@
-// Builds a CallDetail out of live events.
 import type { CallDetail, LiveEvent, Turn } from "./api";
 
 export function blank(uuid: string): CallDetail {
@@ -58,7 +57,6 @@ export function applyEvent(detail: CallDetail, event: LiveEvent): CallDetail {
       return { ...detail, call: { ...detail.call, ...event.data } };
     case "utterance": {
       const old = detail.live_turns.find((t) => t.turn_id === event.data.turn_id);
-      // A redelivery keeps its scores; other words under the same id do not inherit them.
       const same = old?.speaker === event.data.speaker && old.text === event.data.text;
       const turn = same
         ? { ...old, ...event.data }

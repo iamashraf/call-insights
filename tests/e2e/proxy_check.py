@@ -18,14 +18,10 @@ import threading
 import time
 import warnings
 
-MARKER = "proxy-log-marker-7f3a"  # the shell test greps the proxy's logs for it
-# Error log lines name the request line, client address and Referer by design, so requests
-# that end in an error carry the marker only in cookies, other headers and bodies (SECRET).
-# Successful requests also carry it in the query string and Referer (ACCESS): those reach the
-# logs only through an access log.
+MARKER = "proxy-log-marker-7f3a"
 SECRET = {"Cookie": f"s={MARKER}", "X-Note": MARKER, "User-Agent": MARKER}
 ACCESS = {"Referer": f"https://referer.test/{MARKER}", **SECRET}
-SLOW = 65  # past nginx's 60s default proxy_read_timeout
+SLOW = 65
 failed = False
 
 
@@ -33,9 +29,6 @@ def check(name: str, cond: bool, got: object = "") -> None:
     global failed
     print(f"ok   {name}" if cond else f"FAIL {name} (got: {got})", flush=True)
     failed |= not cond
-
-
-# --- stub upstream -------------------------------------------------------------------------
 
 
 class Stub(http.server.BaseHTTPRequestHandler):
@@ -54,7 +47,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
     do_PUT = do_DELETE = do_POST
 
     def handle_any(self) -> None:
-        t0 = time.time()  # headers are in, the body may not be
+        t0 = time.time()
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
         Stub.seen.append(self.path)
         if self.path.endswith("/boom"):
@@ -63,7 +56,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
             return
         if self.headers.get("upgrade", "").lower() == "websocket":
             key = self.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-            accept = base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()  # noqa: S324 (RFC 6455)
+            accept = base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()  # noqa: S324
             self.send_response(101)
             self.send_header("Upgrade", "websocket")
             self.send_header("Connection", "Upgrade")
@@ -71,7 +64,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.flush()
             time.sleep(SLOW)
-            self.wfile.write(b"\x81\x04late")  # one unmasked text frame
+            self.wfile.write(b"\x81\x04late")
             self.wfile.flush()
             time.sleep(2)
             self.close_connection = True
@@ -113,16 +106,13 @@ def serve(port: int, tls: ssl.SSLContext | None = None, host: str = "127.0.0.1")
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 
-# --- client --------------------------------------------------------------------------------
-
-
 def ctx(
     cert: str | None, *, version: ssl.TLSVersion | None = None, ciphers: str | None = None
 ) -> ssl.SSLContext:
     c = ssl.create_default_context(cafile="/c/ca.crt")
-    c.check_hostname = False  # the CA is what is being tested, not the name
+    c.check_hostname = False
     if version:
-        with warnings.catch_warnings(action="ignore", category=DeprecationWarning):  # TLS 1.1 on purpose
+        with warnings.catch_warnings(action="ignore", category=DeprecationWarning):
             c.minimum_version = c.maximum_version = version
     if ciphers:
         c.set_ciphers(ciphers)
@@ -141,7 +131,7 @@ def connect(addr, c: ssl.SSLContext, timeout) -> http.client.HTTPSConnection:
 
 def request(addr, cert, method, path, body=None, headers=None, timeout=10, **tls):
     """(status, headers, body) or (None, None, error) when there is no HTTP response."""
-    c, conn = ctx(cert, **tls), None  # a missing cert file must fail the run, not look refused
+    c, conn = ctx(cert, **tls), None
     try:
         conn = connect(addr, c, timeout)
         conn.request(method, path, body=body, headers=headers or {})
@@ -216,7 +206,7 @@ def run_parallel(*fns) -> None:
     def guarded(f) -> None:
         try:
             f()
-        except Exception as e:  # a crash in a thread must still fail the run
+        except Exception as e:
             check(f"{f.__name__} ran to the end", False, repr(e))
 
     threads = [threading.Thread(target=guarded, args=(f,)) for f in fns]
@@ -226,10 +216,6 @@ def run_parallel(*fns) -> None:
         t.join()
 
 
-# --- host proxy ----------------------------------------------------------------------------
-
-
-# What tap-receiver and insights-worker call (services/insights/insights/clients.py).
 CALLS = (("POST", "/ollama/api/chat", "/api/chat"), ("POST", "/whisper/inference", "/inference"))
 REFUSED = (
     ("GET", "/ollama/api/chat"),
@@ -305,8 +291,6 @@ def host() -> None:
     run_parallel(slow, fast)
 
 
-# --- ui ------------------------------------------------------------------------------------
-
 HEADERS = ("strict-transport-security", "x-content-type-options", "x-frame-options", "referrer-policy")
 
 
@@ -317,7 +301,7 @@ def no_version(h) -> bool:
 def stub_api() -> None:
     tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     tls.load_cert_chain(f"/c/{sys.argv[2]}.crt", f"/c/{sys.argv[2]}.key")
-    serve(8000, tls, "0.0.0.0")  # noqa: S104 (stub on a test-only network)
+    serve(8000, tls, "0.0.0.0")  # noqa: S104
     threading.Event().wait()
 
 

@@ -49,11 +49,11 @@ def test_misses_are_printed_except_for_holdout(
         seen.append(transcript)
         if len(seen) == 2:
             raise steps.StepFailed("sentiment")
-        return [0.9, 0.0, 0.0]  # turn 0 is a miss
+        return [0.9, 0.0, 0.0]
 
     monkeypatch.setattr(steps, "sentiment", fake)
     monkeypatch.setenv("OLLAMA_MODEL", "llama-test")
-    path = tmp_path / name  # synthetic: the real held-out turns never reach test output
+    path = tmp_path / name
     path.write_text("".join(json.dumps(call(i).model_dump()) + "\n" for i in ("a", "b")))
 
     evaluate.main([str(path)])
@@ -69,7 +69,6 @@ def test_misses_are_printed_except_for_holdout(
 
 
 def test_eval_files_load() -> None:
-    # Counts only in the assert, so a failure cannot dump held-out turns.
     counts = len(load(ROOT / "eval/tuning.jsonl")), len(load(ROOT / "eval/holdout.jsonl"))
     assert counts == (30, 20)
 

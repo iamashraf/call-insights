@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="ISO-8859-1" ?>
-<!-- REGISTER as [user], answer the digest challenge, expect 200. -->
 <scenario name="register ok">
   <send retrans="500"><![CDATA[
 REGISTER sip:kamailio SIP/2.0

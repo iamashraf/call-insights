@@ -97,7 +97,7 @@ def say(call: LiveCall, offset: int, audio: bytes) -> int:
 
 async def until(cond: Callable[[], bool]) -> None:
     async with asyncio.timeout(5):
-        while not cond():  # noqa: ASYNC110 - polling test state
+        while not cond():  # noqa: ASYNC110
             await asyncio.sleep(0.01)
 
 
@@ -188,7 +188,7 @@ def test_hung_analysis_never_blocks_feed_and_drops_are_counted() -> None:
         analyzer = f.analyzer(queue_frames=10, utterance_queue=2, drain_timeout=0.1, stage_timeout=60)
         call = start(analyzer)
         offset = 0
-        for _ in range(200):  # synchronous: would deadlock here if feed could block
+        for _ in range(200):
             offset = say(call, offset, CALLER)
         assert call.dropped >= 390
         call.close()
@@ -267,7 +267,7 @@ def test_long_gap_is_skipped_not_fed_to_the_vad() -> None:
     async def main() -> None:
         f = Fakes()
         call = start(f.analyzer())
-        say(call, 3600 * 16000, CALLER)  # resumed an hour into a call
+        say(call, 3600 * 16000, CALLER)
         call.close()
         await call.wait()
         assert f.posted[0][1]["t"] == 3600.0
@@ -319,7 +319,7 @@ def test_turn_ids_come_from_call_position_so_a_late_resume_cannot_repeat_them() 
     async def main() -> None:
         f = Fakes()
         analyzer = f.analyzer()
-        for offset in (0, 60 * 16000):  # the second run is what a resume after finalize creates
+        for offset in (0, 60 * 16000):
             call = start(analyzer)
             say(call, offset, CALLER)
             say(call, offset + 640, AGENT)

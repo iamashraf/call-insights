@@ -33,7 +33,7 @@ def reply(text: str) -> bytes:
 
 class FakeSwitch:
     def __init__(self, after_originate: list[bytes], password: str = "pw", mute: bool = False) -> None:  # noqa: S107
-        self.mute = mute  # never replies to originate
+        self.mute = mute
         self.after_originate = after_originate
         self.password = password
         self.commands: list[str] = []
@@ -96,7 +96,6 @@ def test_returns_inbound_uuid_matched_by_sip_call_id() -> None:
 
 
 def test_ignores_other_connections_background_jobs() -> None:
-    # BACKGROUND_JOB goes to every subscriber, e.g. rec-controller's failing `bgapi audio_tap`.
     switch = FakeSwitch(
         [
             event({"Event-Name": "BACKGROUND_JOB", "Job-UUID": "foreign"}, "-ERR no such channel\n"),

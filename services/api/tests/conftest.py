@@ -84,7 +84,7 @@ class Env:
             )
         )
         self.db_url = f"sqlite:///{tmp / 'api.db'}"
-        self.store = Store(self.db_url, call_prefix)  # a second handle, to read what the api wrote
+        self.store = Store(self.db_url, call_prefix)
         self.public = TestClient(self.public_app, base_url=ORIGIN)
         self.internal = TestClient(with_peer(self.internal_app), base_url="https://api:8200")
 

@@ -12,7 +12,7 @@ def test_frame_header_from_protocol_doc() -> None:
 
 
 def test_gap_flag_is_accepted() -> None:
-    assert parse_frame(frame(5, flags=1)).seq == 5  # bit 0: first frame after a gap, resume or reconnect
+    assert parse_frame(frame(5, flags=1)).seq == 5
 
 
 @pytest.mark.parametrize(
@@ -21,10 +21,10 @@ def test_gap_flag_is_accepted() -> None:
         b"",
         frame(0)[:-1],
         frame(0) + b"\0",
-        b"\x02" + frame(0)[1:],  # version
-        frame(0, flags=2),  # unknown flag bits: PROTOCOL.md says other bits are 0
+        b"\x02" + frame(0)[1:],
+        frame(0, flags=2),
         frame(0, flags=4),
-        frame(0)[:2] + b"\x00\x01" + frame(0)[4:],  # reserved
+        frame(0)[:2] + b"\x00\x01" + frame(0)[4:],
     ],
 )
 def test_bad_frames_rejected(data: bytes) -> None:
@@ -62,8 +62,8 @@ def test_folder_date_falls_back_to_tap_start(meta: dict[str, str]) -> None:
         {"call_uuid": "../../etc/passwd"},
         {"call_uuid": UUID + "\n"},
         {"call_uuid": 5},
-        {"call_uuid": UUID + "0"},  # the module allows 256 characters; folders need the canonical 36
-        {"call_uuid": UUID + "a" * 220},  # 256
+        {"call_uuid": UUID + "0"},
+        {"call_uuid": UUID + "a" * 220},
         {"started_at": "yesterday"},
         {"started_at": "2026-12-02T10:00:00"},
         {"resumed": "no"},
@@ -130,7 +130,7 @@ def test_events_off_the_timeline_keep_a_bad_ts_as_zero() -> None:
         '{"type":"nope"}',
         '{"type":"event","event":"later","ts_ms":1}',
         '{"type":"event","event":["x"]}',
-        '{"type":"event","event":"mute","ts_ms":1}',  # conference mute: not supported, so unknown
+        '{"type":"event","event":"mute","ts_ms":1}',
         '{"type":"event","event":"unmute","ts_ms":null}',
     ],
 )

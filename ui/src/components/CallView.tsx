@@ -1,4 +1,3 @@
-// Shared by the finished call and the call in progress. All text from the api renders as plain text.
 import { useRef } from "react";
 import { api, type CallDetail, type Insights } from "../api";
 import { clock, sourceName, when } from "../format";
@@ -85,7 +84,6 @@ export default function CallView({ detail }: { detail: CallDetail }) {
   const audio = useRef<HTMLAudioElement>(null);
   const turns = insights ? insights.turns : detail.live_turns;
   const running = call.status === "in_progress";
-  // Final results with an empty summary must not fall back to the running one.
   const summary = insights ? insights.summary || "-" : (detail.summary ?? "No summary yet.");
 
   return (

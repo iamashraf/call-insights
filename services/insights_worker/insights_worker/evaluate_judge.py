@@ -25,7 +25,7 @@ class JudgeCase(BaseModel):
 
     id: str
     insights: Insights
-    planted: list[str]  # targets that are wrong; every other target is correct
+    planted: list[str]
 
 
 @dataclass
@@ -35,10 +35,10 @@ class Report:
     false_alarms: int
     correct: int
     failed: int
-    skipped: int  # correct items of failed calls
-    unjudged: int  # items without a verdict, of the `items` not skipped
+    skipped: int
+    unjudged: int
     items: int
-    missed: list[tuple[str, str]]  # case id, target
+    missed: list[tuple[str, str]]
     alarms: list[tuple[str, str]]
 
 

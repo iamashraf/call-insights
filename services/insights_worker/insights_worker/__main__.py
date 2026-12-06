@@ -13,11 +13,11 @@ from insights_worker.app import Worker, api_url, create_app
 
 def main() -> None:
     logging.setup("insights-worker")
-    api_url()  # fail at start, not after a call's analysis
+    api_url()
     worker = Worker(LocalStorage(Path(os.environ.get("DATA_DIR", "/data/calls"))))
     uvicorn.run(
         create_app(worker),
-        host="0.0.0.0",  # noqa: S104 - container network only, mTLS enforced
+        host="0.0.0.0",  # noqa: S104
         port=8100,
         ssl_certfile=tls.CERT,
         ssl_keyfile=tls.KEY,

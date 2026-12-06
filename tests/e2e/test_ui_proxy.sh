@@ -1,7 +1,4 @@
 #!/bin/sh
-# Runs the ui proxy (ui/nginx.conf in the nginx image, started by nginx/start.sh) on a
-# throwaway internal network with a stub api, then checks it with tests/e2e/proxy_check.py.
-# Runs on the Mac with podman. usage: sh tests/e2e/test_ui_proxy.sh
 set -u
 cd "$(dirname "$0")/../.."
 PODMAN=${PODMAN:-podman}
@@ -23,7 +20,7 @@ echo '<!doctype html><title>ui-test-index</title>' > "$t/srv/index.html"
 chmod -R a+rX "$t"
 
 $PODMAN network create --internal $net >/dev/null
-stub() { # cert name
+stub() {
   $PODMAN run -d --name $api --network $net --network-alias api --user 0:0 -v "$t:/c:ro" \
     -v "$PWD/tests/e2e/proxy_check.py:/proxy_check.py:ro" "$UV_IMG" python3 -I /proxy_check.py stub-api "$1" >/dev/null
   sleep 1
@@ -41,10 +38,8 @@ check() {
     "$UV_IMG" python3 -I /proxy_check.py "$1" || fail=1
 }
 ip() { $PODMAN inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $api; }
-# Swap the api stub, then wait out nginx's 10s resolver cache twice (a lookup made while no
-# api exists is also cached for 10s) so each check hits the new stub.
 swap() { $PODMAN rm -f -t 2 $api >/dev/null; stub "$1"; sleep 22; }
-logged() { # what message
+logged() {
   if $PODMAN logs $ui 2>&1 | grep -q "$2"; then echo "ok   $1"; else echo "FAIL $1 (no \"$2\" in the ui log)"; $PODMAN logs --tail 5 $ui; fail=1; fi
 }
 check ui
