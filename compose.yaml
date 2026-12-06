@@ -294,7 +294,7 @@ networks:
   internal:
     internal: true
     ipam:
-      config: [{subnet: 172.31.250.0/24}]
+      config: [{subnet: 172.31.250.0/24, ip_range: 172.31.250.128/25}]
   edge: {}
   models: {internal: true}
   hostlink: {}

@@ -5,6 +5,7 @@ Runs under pytest, or as `python tests/test_network_isolation.py` with only PyYA
 """
 
 import re
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from typing import Any
 
@@ -167,6 +168,22 @@ def test_workers_wait_for_model_fetch_and_share_its_cache() -> None:
         assert svc["depends_on"] == {"model-fetch": {"condition": "service_completed_successfully"}}, name
         assert "model-cache:/cache" in svc["volumes"], name
         assert svc["environment"]["MODELSCOPE_CACHE"] == "/cache/modelscope", name
+
+
+def test_static_ips_are_outside_the_dynamic_range() -> None:
+    static = [
+        (net, ip_address(cfg["ipv4_address"]))
+        for svc in SERVICES.values()
+        if isinstance(svc.get("networks"), dict)
+        for net, cfg in svc["networks"].items()
+        if cfg and "ipv4_address" in cfg
+    ]
+    assert {str(ip) for _, ip in static} == {"172.31.250.5", "172.31.250.10"}
+    for net, ip in static:
+        [pool] = COMPOSE["networks"][net]["ipam"]["config"]
+        subnet, dynamic = ip_network(pool["subnet"]), ip_network(pool["ip_range"])
+        assert dynamic.subnet_of(subnet)
+        assert ip in subnet and ip not in dynamic, (net, ip)
 
 
 def test_live_check_uses_the_fixed_egress_image_name() -> None:
