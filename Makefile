@@ -22,7 +22,7 @@ PIP_AUDIT_VERSION = 2.10.1
 
 RUN   = $(PODMAN) run --rm --cap-drop ALL --security-opt no-new-privileges
 SRC   = -v "$(CURDIR):/src:ro,Z" -w /src
-IMAGES = kamailio freeswitch esl-filter rec-controller tap-receiver insights-worker api scenario-runner ui
+IMAGES = kamailio freeswitch esl-filter rec-controller tap-receiver insights-worker api scenario-runner ui host-relay
 CONTAINERFILES = $(shell git ls-files '*Containerfile')
 # The FreeSWITCH base image that `make base` builds (ARG BASE in freeswitch/Containerfile).
 FS_BASE = $(shell sed -n 's/^ARG BASE=//p' freeswitch/Containerfile)

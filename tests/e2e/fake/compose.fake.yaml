@@ -20,6 +20,7 @@ services:
       - {source: call_insights_tls_crt_host-proxy, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_key_host-proxy, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
 
+  host-relay: {profiles: [real-models]}
   rec-controller: {environment: *fake-urls}
   api: {environment: *fake-urls}
   scenario-runner: {environment: *fake-urls}

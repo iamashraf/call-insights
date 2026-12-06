@@ -1,0 +1,13 @@
+FROM docker.io/library/nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+COPY nginx.conf /etc/nginx/relay.conf
+# The stream module is built in or loadable depending on the nginx build; handle both.
+# The last step removes busybox (the shell and every applet) and apk: the image has no shell.
+# /lib/apk/db stays so image scanners still see the packages.
+RUN apk upgrade --no-cache \
+ && m=/usr/lib/nginx/modules/ngx_stream_module.so \
+ && if [ -f "$m" ]; then echo "load_module $m;" > /etc/nginx/stream-module.conf; else : > /etc/nginx/stream-module.conf; fi \
+ && rm -rf /etc/nginx/conf.d /docker-entrypoint.sh /docker-entrypoint.d /sbin/apk /etc/apk /usr/share/apk \
+ && rm -f /bin/busybox
+USER 10008:10008
+EXPOSE 9443
+ENTRYPOINT ["nginx", "-c", "/etc/nginx/relay.conf"]

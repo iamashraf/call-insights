@@ -14,11 +14,10 @@ x-py-env: &py-env
   DATA_DIR: /data/calls
   RECORDINGS_DIR: /recordings
   SCENARIOS_DIR: /scenarios
-  HOST_GATEWAY: ${HOST_GATEWAY:-host.containers.internal}
   HOST_LAN_IP: ${HOST_LAN_IP:?set HOST_LAN_IP in .env}
   OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
-  OLLAMA_URL: https://${HOST_GATEWAY:-host.containers.internal}:9443/ollama
-  WHISPER_URL: https://${HOST_GATEWAY:-host.containers.internal}:9443/whisper
+  OLLAMA_URL: https://host-proxy:9443/ollama
+  WHISPER_URL: https://host-proxy:9443/whisper
   API_INTERNAL_URL: https://api:8200
   JOBS_URL: https://insights-worker:8100/jobs
   TAP_URL: *tap-url
@@ -150,7 +149,7 @@ services:
     <<: *py
     build: {context: ., dockerfile: services/tap_receiver/Containerfile}
     image: localhost/call-insights-tap-receiver
-    networks: [internal, edge]
+    networks: [internal, models]
     volumes: [calls-data:/data/calls, model-cache:/cache]
     environment:
       <<: *py-env
@@ -166,7 +165,7 @@ services:
     <<: *py
     build: {context: ., dockerfile: services/insights_worker/Containerfile}
     image: localhost/call-insights-insights-worker
-    networks: [internal, edge]
+    networks: [internal, models]
     volumes: [calls-data:/data/calls, model-cache:/cache]
     environment:
       <<: *py-env
@@ -177,6 +176,15 @@ services:
       - {source: call_insights_ca_crt, target: ca.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_crt_insights-worker, target: tls.crt, uid: "10001", gid: "10001", mode: "0400"}
       - {source: call_insights_tls_key_insights-worker, target: tls.key, uid: "10001", gid: "10001", mode: "0400"}
+
+  host-relay:
+    <<: *hardening
+    build: ./host-relay
+    image: localhost/call-insights-host-relay
+    networks:
+      models: {aliases: [host-proxy]}
+      hostlink: {}
+    user: "10008:10008"
 
   api:
     <<: *py
@@ -253,6 +261,8 @@ networks:
     ipam:
       config: [{subnet: 172.31.250.0/24}]
   edge: {}
+  models: {internal: true}
+  hostlink: {}
 
 volumes:
   recordings:
