@@ -221,7 +221,6 @@ def test_finished_call_in_any_event_order(tmp_path: Path, order: tuple[str, ...]
         (lambda w: None, "missing"),
         (lambda w: w.tap(missing=3), "partial"),
         (lambda w: w.tap(complete=False), "partial"),
-        (lambda w: w.tap(missing=5, complete=False), "partial"),  # tail lost at stop
     ],
 )
 def test_job_runs_whatever_happened_to_the_tap(

@@ -48,7 +48,7 @@ from scenario_runner import runner as scenario_calls
 from starlette.types import ASGIApp, Receive, Scope, Send
 from tap_receiver.events import EventPoster
 from tap_receiver.live import LiveAnalyzer
-from tap_receiver.protocol import Start, parse_frame, parse_text
+from tap_receiver.protocol import Start, Stop, parse_frame, parse_text
 from tap_receiver.session import CallSession
 
 ROOT = Path(__file__).parents[1]
@@ -552,3 +552,28 @@ def test_start_options_fit_the_module_limit(tmp_path: Path) -> None:
     options = commands[0].split(" ", 5)[5]
     assert len(options.encode()) <= 16384
     assert set(json.loads(options)) == {"metadata"}
+
+
+def test_tail_loss_at_stop_reads_as_partial_without_waiting(tmp_path: Path) -> None:
+    """tap-receiver counts a lost tail and stays complete; rec-controller reads tap-stats.json as partial."""
+    stack = Stack(tmp_path)
+    prefix = call_prefix(UUID, datetime(2025, 12, 2, 10, tzinfo=UTC))
+    session = CallSession(stack.storage, prefix)
+    for seq in range(10):
+        session.write(parse_frame(struct.pack(">BBHIQ", 1, 0, 0, seq, seq * 20) + bytes(1280)))
+    stop = parse_text('{"type":"stop","reason":"hangup","frames_sent":10,"frames_dropped":5}')
+    assert isinstance(stop, Stop) and stop.frames_sent is not None and stop.frames_dropped is not None
+    session.stopped(stop.frames_sent, stop.frames_dropped)  # what TapServer does on stop
+    session.finalize(complete=True)
+
+    async def send(command: str) -> None:
+        pass
+
+    async def main() -> dict[str, Any]:
+        controller, client = stack.controller(send)
+        controller.tap_wait = 5  # a stall waiting for complete would hit the timeout below
+        async with client, asyncio.timeout(1):
+            tap, _ = await controller._tap_result(prefix)
+        return tap
+
+    assert asyncio.run(main()) == {"status": "partial", "frames_dropped": 5, "reconnects": 0}

@@ -508,7 +508,7 @@ def stop(sent: object, dropped: object, reason: str = "hangup") -> str:
         (range(10), 10, 5, 5, [{"at_ms": 200, "len_ms": 100}]),  # 1 s drain at stop left 5 queued
     ],
 )
-def test_stop_with_a_lost_tail_is_not_complete(
+def test_stop_with_a_lost_tail_counts_it_as_missing(
     storage: LocalStorage, seqs: range, sent: int, dropped: int, missing: int, gaps: list[dict[str, int]]
 ) -> None:
     async def scenario(dial: Dial, tap: TapServer) -> None:
@@ -518,10 +518,8 @@ def test_stop_with_a_lost_tail_is_not_complete(
             await ws.send(stop(sent, dropped))
             await until(lambda: done(storage))
         assert frames_in_wav(storage) == 10
-        assert stats(storage) | {"frames_received": 10, "frames_missing": missing, "gaps": gaps} == stats(
-            storage
-        )
-        assert stats(storage)["complete"] is False
+        expected = {"frames_received": 10, "frames_missing": missing, "gaps": gaps, "complete": True}
+        assert stats(storage) | expected == stats(storage)
 
     run(storage, scenario)
 

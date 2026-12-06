@@ -100,8 +100,9 @@ def verify(uuid: str, data: str) -> None:
     check(abs(tap_s - base_s) < 0.2, f"tap length {tap_s:.2f} s matches the recording {base_s:.2f} s")
     stats = json.load(open(f"{folder}/tap-stats.json"))
     print("tap-stats:", stats)
-    check(stats["complete"] is True and stats["frames_missing"] == 0 and stats["reconnects"] == 0,
-          "tap-stats: complete, no missing frames, no reconnects")
+    check(stats["complete"] is True, "tap-stats: complete (the tap sent stop)")
+    check(stats["frames_missing"] == 0 and stats["reconnects"] == 0,
+          "tap-stats: no missing frames (tail loss at stop counts too), no reconnects")
     check(abs(stats["frames_received"] * 0.02 - tap_s) < 0.1, "frames received match the tap file length")
     meta = json.load(open(f"{folder}/metadata.json"))
     keys = ("source", "caller", "callee", "started_at", "duration_s", "tap")

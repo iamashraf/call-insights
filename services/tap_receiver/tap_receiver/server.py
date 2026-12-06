@@ -257,7 +257,8 @@ class TapServer:
                 return
             del self._taps[uuid]  # no more writes: the session now belongs to the disk thread
             if stop and stop.frames_sent is not None and stop.frames_dropped is not None:
-                complete = tap.session.stopped(stop.frames_sent, stop.frames_dropped) and complete
+                # still complete: the stream ended cleanly; frames_missing makes the tap partial
+                tap.session.stopped(stop.frames_sent, stop.frames_dropped)
             if tap.expiry:
                 tap.expiry.cancel()
             if tap.live:
