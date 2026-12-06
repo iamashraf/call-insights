@@ -136,8 +136,11 @@ def goertzel(x: array.array, rate: int, hz: float) -> float:
     return s1 * s1 + s2 * s2 - k * s1 * s2
 
 
-def channel(label: str, x: array.array, rate: int, want: int, other: int) -> list[float]:
-    """Checks the first and the last whole second of steady audio carry `want`, not `other`."""
+def channel(label: str, x: array.array, rate: int, want: int, other: int | None) -> list[float]:
+    """Checks the first and the last whole second of steady audio carry `want`, not `other`.
+    other None (the far channel is not a test tone, as in c8): the other test tone."""
+    if other is None:
+        other = CALLER_HZ if want == AGENT_HZ else AGENT_HZ
     db, k = levels(x, rate), round(1 / WIN)
     good = [i for i in range(round(EDGE / WIN), len(db) - k + 1) if all(v > TONE_DB for v in db[i : i + k])]
     if check(good, f"{label}: carries 1 s of audio above {TONE_DB:.0f} dBFS"):

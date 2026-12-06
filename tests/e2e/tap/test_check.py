@@ -126,6 +126,18 @@ def test_frame_count_that_disagrees_with_the_file_fails() -> None:
     assert any("received + missing" in f for f in run_c2(received=150))
 
 
+def test_channel_without_a_far_tone_still_checks_the_tone() -> None:
+    # c8: the conference member's write side is not a test tone, so folder() passes other=None.
+    def tone(hz: int) -> array.array:
+        return array.array("h", (int(8000 * math.sin(2 * math.pi * hz * n / 16000)) for n in range(3 * 16000)))
+
+    check.fails.clear()
+    check.channel("own", tone(AGENT_HZ), 16000, AGENT_HZ, None)
+    assert check.fails == []
+    check.channel("swapped", tone(CALLER_HZ), 16000, AGENT_HZ, None)
+    assert any("is the 1000 Hz tone" in f for f in check.fails)
+
+
 def test_events_parse_through_noise_and_encoding() -> None:
     text = "Content-Type: text/event-plain\n" + EVENT.format(
         kind="overrun", uuid=UUID, body='{"frames_dropped":5,"new":5}'
