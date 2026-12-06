@@ -105,7 +105,7 @@ def test_security_headers_on_every_response(env: Any) -> None:
         assert "frame-ancestors 'none'" in h["content-security-policy"]
         assert h["x-content-type-options"] == "nosniff"
         assert h["referrer-policy"] == "no-referrer"
-        assert h["strict-transport-security"].startswith("max-age=")
+        assert h["strict-transport-security"] == "max-age=86400"
         assert h["cache-control"] == "no-store"
         assert "access-control-allow-origin" not in h
 

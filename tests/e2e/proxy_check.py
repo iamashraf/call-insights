@@ -340,6 +340,11 @@ def ui() -> None:
                     "script-src 'self'" in (h.get("content-security-policy") or ""),
                     h.get("content-security-policy"),
                 )
+                check(
+                    f"{path} HSTS is one day, no includeSubDomains or preload",
+                    h.get("strict-transport-security") == "max-age=86400",
+                    h.get("strict-transport-security"),
+                )
                 check(f"{path} Server header has no version", no_version(h), h.get("server"))
         s, h, b = request(
             up,
