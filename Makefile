@@ -27,13 +27,13 @@ CONTAINERFILES = $(shell git ls-files '*Containerfile')
 # Base images are digest-pinned; distro packages follow the distro's security updates.
 HADOLINT_IGNORE = --ignore DL3008 --ignore DL3018
 
-.PHONY: help up down build pki pki-rotate secrets prompts host-check host-proxy hooks scenario eval \
+.PHONY: help up down build pki pki-rotate secrets prompts host-check host-proxy hooks scenario eval eval-judge \
         module-src base test test-infra test-py test-ui e2e e2e-kamailio security lint-containers ruff pip-audit \
         npm-audit gitleaks trivy tls-check check
 
 help:
 	@echo "up down build base module-src pki pki-rotate secrets prompts host-check host-proxy hooks"
-	@echo "test (unit) e2e (needs secrets) security check scenario NAME=<id> eval SET=tuning|holdout"
+	@echo "test (unit) e2e (needs secrets) security check scenario NAME=<id> eval SET=tuning|holdout eval-judge JUDGE_MODEL=<model>"
 
 # --- stack ---
 up: pki secrets prompts module-src
@@ -119,6 +119,16 @@ eval:
 	  --secret call_insights_tls_key_insights-worker,target=tls.key \
 	  -e OLLAMA_URL=https://host.containers.internal:9443/ollama -e OLLAMA_MODEL $(UV_IMG) \
 	  sh -c 'uv sync --frozen --all-packages && uv run --frozen python -m insights_worker.evaluate eval/$(SET).jsonl'
+
+# Planted errors the judge model catches on eval/judge.jsonl. Same needs and mounts as `eval`.
+eval-judge:
+	@[ -n "$(JUDGE_MODEL)" ] || { echo "usage: make eval-judge JUDGE_MODEL=<model>"; exit 1; }
+	$(RUN) $(SRC) -e UV_CACHE_DIR=/tmp/uv -e UV_PROJECT_ENVIRONMENT=/tmp/venv --tmpfs /tmp:exec \
+	  --secret call_insights_ca_crt,target=ca.crt \
+	  --secret call_insights_tls_crt_insights-worker,target=tls.crt \
+	  --secret call_insights_tls_key_insights-worker,target=tls.key \
+	  -e OLLAMA_URL=https://host.containers.internal:9443/ollama -e OLLAMA_MODEL -e JUDGE_MODEL $(UV_IMG) \
+	  sh -c 'uv sync --frozen --all-packages && uv run --frozen python -m insights_worker.evaluate_judge eval/judge.jsonl'
 
 e2e: e2e-kamailio
 
