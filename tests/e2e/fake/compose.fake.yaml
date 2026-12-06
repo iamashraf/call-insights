@@ -28,11 +28,9 @@ services:
   tap-receiver:
     environment: *fake-urls
     networks: !override [internal]
-    depends_on: !reset {}
   insights-worker:
     environment: *fake-urls
     networks: !override [internal]
-    depends_on: !reset {}
 
 secrets:
   call_insights_tls_crt_host-proxy: {external: true}
