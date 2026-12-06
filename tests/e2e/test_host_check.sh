@@ -45,6 +45,6 @@ out=$(PATH="$t/bad:/usr/bin:/bin" OLLAMA_MODEL=qwen2.5:7b sh "$here/scripts/host
 for what in nginx uv python node filevault "ollama bound" "ollama model" whisper "machine size"; do
   echo "$out" | grep -i '^MISS' | grep -qi "$what" && ok "missing: reports $what" || { bad "missing: reports $what"; }
 done
-echo "$out" | grep -q '^note .*11434.*8178' && ok "states that edge containers can reach Ollama/whisper directly" || bad "states that edge containers can reach Ollama/whisper directly"
+echo "$out" | grep -q '^note only host-relay can reach .*loopback' && ok "states that only host-relay reaches the loopback" || bad "states that only host-relay reaches the loopback"
 [ $fail = 0 ] || echo "$out"
 exit $fail

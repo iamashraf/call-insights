@@ -15,17 +15,33 @@ What each service listens on, accepts, writes and sends. The code and tests (`te
 | api internal | 8200 | yes | rec-controller, tap-receiver, insights-worker |
 | api public | 8000 HTTPS | yes | none (ui proxy verifies api cert) |
 | ui (nginx) | 8443 published | yes | browser |
-| host proxy (Mac) | 9443 `/ollama/*`, `/whisper/*` (prefix stripped) | yes | tap-receiver, insights-worker |
+| host proxy (Mac) | 9443 `/ollama/*`, `/whisper/*` (prefix stripped); containers reach it only through host-relay | yes | tap-receiver, insights-worker |
+| host-relay (alias `host-proxy`) | 9443, plain TCP to `host.containers.internal:9443` | no (passes TLS through) | tap-receiver, insights-worker (only they share network `models`); the host proxy checks the client cert |
 | scenario-runner HTTP | 8300 | yes | api |
 
-Cert identity = service name (CN and DNS SAN). esl-proxy presents the `freeswitch` cert. host proxy cert is `host-proxy` with SAN host.containers.internal. Certs are mounted at `/run/secrets/{ca.crt,tls.crt,tls.key}`; scripts `pki/dev-ca.sh` creates them as podman secrets.
+Cert identity = service name (CN and DNS SAN). esl-proxy presents the `freeswitch` cert. host proxy cert is `host-proxy` (the name clients dial, host-relay's alias) with an extra SAN host.containers.internal. Certs are mounted at `/run/secrets/{ca.crt,tls.crt,tls.key}`; scripts `pki/dev-ca.sh` creates them as podman secrets.
 Each mTLS server enforces the allowed client names, not only the CA. The Python servers take the name from the certificate CN, which must also be one of its DNS SANs (`insights.tls.peer_name`).
 
 Run commands: `python -m api`, `python -m insights_worker`, `python -m rec_controller`, `python -m tap_receiver`, `python -m scenario_runner serve`. Images need the model extras: `tap_receiver[models]`, `insights_worker[models]`, `scenario_runner[piper]`.
 
+## Networks
+podman forwards `host.containers.internal` to the Mac's loopback, so a route out reaches every port bound to 127.0.0.1 there. Only host-relay keeps that route.
+
+| Network | Route out | Members |
+| --- | --- | --- |
+| `internal` | none (`internal: true`) | kamailio, freeswitch-net (as `freeswitch`, 172.31.250.10), rec-controller, tap-receiver, insights-worker, api, scenario-runner, ui, sipp (test) |
+| `models` | none (`internal: true`) | tap-receiver, insights-worker, host-relay (as `host-proxy`) |
+| `edge` | yes | freeswitch-net only |
+| `hostlink` | yes | host-relay only |
+
+- freeswitch-net runs only `sleep`. It owns the namespace, the RTP ports and the `kamailio` host entry. freeswitch, freeswitch-egress, esl-filter, esl-proxy and esl-proxy-runner join it (`network_mode: service:freeswitch-net`), so it outlives their restarts.
+- freeswitch-egress (one-shot, CAP_NET_ADMIN only) adds nft table `inet egress` there: established and related traffic passes, DNS to the `resolv.conf` name servers passes, and new connections to 192.168.127.0/24, 169.254.0.0/16 and the resolved `host.containers.internal` are rejected. Then it writes `readlink /proc/self/ns/net` to `/run/egress/ready` (volume `freeswitch-egress`, read-only in freeswitch).
+- The freeswitch entrypoint waits up to `EGRESS_WAIT` seconds for that file to hold its own namespace id, else exits. A missing rule keeps freeswitch down; it never runs without it.
+- host-relay is nginx stream with no shell: listen 9443, `proxy_pass host.containers.internal:9443`, idle timeout 15 minutes. `scripts/check-loopback-isolation.sh` (`make check-loopback`) checks all of this on a running stack.
+
 ## Secrets (files in /run/secrets) and env
 Secrets: `audio_tap_token`, `esl_password` (each ESL client gets its own; FreeSWITCH holds both as `esl_password_<client>`), `ui_password`, `session_key`, `sip_password_<user>`. mod_audio_tap reads `audio_tap_token` from its file; no FreeSWITCH variable holds it.
-Env: `DATA_DIR=/data/calls`, `RECORDINGS_DIR=/recordings`, `SCENARIOS_DIR=/scenarios`, `HOST_GATEWAY`, `HOST_LAN_IP`, `OLLAMA_MODEL`, `OLLAMA_URL=https://host.containers.internal:9443/ollama`, `WHISPER_URL=.../whisper`, `API_INTERNAL_URL=https://api:8200`, `JOBS_URL=https://insights-worker:8100/jobs`, `TAP_URL=wss://tap-receiver:9300/tap`, `ESL_HOST=freeswitch`, `ESL_PORT=8022` (rec-controller) / `8023` (scenario-runner), `RUNNER_URL=https://scenario-runner:8300`, `LIVE_MAX_CALLS=2`, `PII_REDACTION=on`.
+Env: `DATA_DIR=/data/calls`, `RECORDINGS_DIR=/recordings`, `SCENARIOS_DIR=/scenarios`, `HOST_LAN_IP`, `OLLAMA_MODEL`, `OLLAMA_URL=https://host-proxy:9443/ollama`, `WHISPER_URL=.../whisper`, `API_INTERNAL_URL=https://api:8200`, `JOBS_URL=https://insights-worker:8100/jobs`, `TAP_URL=wss://tap-receiver:9300/tap`, `ESL_HOST=freeswitch`, `ESL_PORT=8022` (rec-controller) / `8023` (scenario-runner), `RUNNER_URL=https://scenario-runner:8300`, `LIVE_MAX_CALLS=2`, `PII_REDACTION=on`.
 
 Other env the code reads:
 
@@ -39,8 +55,9 @@ Other env the code reads:
 | `PIPER_VOICES_DIR` | scenario-runner | `/voices` |
 | `MODELSCOPE_CACHE` (writable volume for the tone model) | modelscope library | library default |
 | `JUDGE_MODEL` (local Ollama model that reviews the analysis) | insights-worker | empty: judge off |
+| `EGRESS_READY` (egress marker file), `EGRESS_WAIT` (seconds to wait for it) | freeswitch entrypoint, freeswitch-egress | `/run/egress/ready`, `60` |
 
-Required, with no default: `OLLAMA_MODEL` (tap-receiver, insights-worker), `API_INTERNAL_URL` (tap-receiver, rec-controller), `JOBS_URL` and `TAP_URL` (rec-controller). `HOST_GATEWAY` is for compose only.
+Required, with no default: `OLLAMA_MODEL` (tap-receiver, insights-worker), `API_INTERNAL_URL` (tap-receiver, rec-controller), `JOBS_URL` and `TAP_URL` (rec-controller).
 
 Python services run as UID/GID 10001; they share volume calls-data. freeswitch also uses GID 10001 and writes `/recordings` group-readable and group-writable.
 
