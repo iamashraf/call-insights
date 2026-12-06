@@ -391,3 +391,88 @@ describe("call report", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });
+
+const verdict = (target: string, value: string, why = `why ${target}`) => ({ target, verdict: value, why });
+const judged = (verdicts: object[], status = "ok") => report({ judge: { model: "gpt-oss:20b", status, verdicts } });
+const row = async (name: RegExp) => (await finding(name)).closest("li") as HTMLElement;
+const card = async (name: string) => (await screen.findByRole("heading", { name })).closest("section") as HTMLElement;
+
+describe("judge verdicts", () => {
+  it("no judge block renders as before", async () => {
+    fakeApi({ ...SESSION, [ONE]: report(), [TRACE]: TRACED });
+    open();
+    await finding(/^Outcome/);
+    expect(document.body.textContent).not.toMatch(/judge|mood trend/i);
+  });
+
+  it("disagree shows \"Judge disagrees\" and the reason under that finding", async () => {
+    const verdicts = [verdict("outcome", "disagree"), verdict("scorecard:2", "unsure")];
+    fakeApi({ ...SESSION, [ONE]: judged(verdicts), [TRACE]: TRACED });
+    open();
+    const outcome = await row(/^Outcome/);
+    expect(within(outcome).getByText("Judge disagrees")).toBeTruthy();
+    expect(within(outcome).getByText(/why outcome/)).toBeTruthy();
+    const third = await row(/^Clear next step given/);
+    expect(within(third).getByText("Judge unsure")).toBeTruthy();
+    expect(within(third).getByText(/why scorecard:2/)).toBeTruthy();
+    expect(screen.getAllByText(/gpt-oss:20b/).length).toBe(1);
+  });
+
+  it("agree shows \"Judge agrees\"", async () => {
+    const verdicts = ["summary", "trajectory", "next_step:0", "key_moment:0"].map((t) => verdict(t, "agree"));
+    fakeApi({ ...SESSION, [ONE]: judged(verdicts), [TRACE]: TRACED });
+    open();
+    expect(within(await row(/^Next step:/)).getByText("Judge agrees")).toBeTruthy();
+    expect(within(await row(/^Key moment:/)).getByText("Judge agrees")).toBeTruthy();
+    expect(within(await card("The model's summary")).getByText("Judge agrees")).toBeTruthy();
+    const timeline = await card("Sentiment timeline");
+    expect(within(timeline).getByText(/Caller mood trend: Improved/)).toBeTruthy();
+    expect(within(timeline).getByText("Judge agrees")).toBeTruthy();
+    expect(screen.queryByText(/why /)).toBeNull();
+  });
+
+  it("item without a verdict shows nothing", async () => {
+    fakeApi({ ...SESSION, [ONE]: judged([verdict("outcome", "agree")]), [TRACE]: TRACED });
+    open();
+    expect((await row(/^Reason/)).textContent).not.toMatch(/Judge/);
+    expect((await card("Sentiment timeline")).textContent).not.toMatch(/Judge|mood trend/);
+  });
+
+  it("failed judge shows \"Judge failed\" once", async () => {
+    fakeApi({ ...SESSION, [ONE]: judged([verdict("outcome", "agree")], "failed"), [TRACE]: TRACED });
+    open();
+    await finding(/^Outcome/);
+    expect(screen.getAllByText(/Judge failed/).length).toBe(1);
+    expect(screen.queryByText("Judge agrees")).toBeNull();
+  });
+
+  it("judge reason with <script> is shown as text", async () => {
+    const why = "<script>alert(4)</script>";
+    fakeApi({ ...SESSION, [ONE]: judged([verdict("reason", "disagree", why)]), [TRACE]: TRACED });
+    open();
+    expect(within(await row(/^Reason/)).getByText(why)).toBeTruthy();
+    expect(document.querySelector("main script")).toBeNull();
+  });
+
+  it("outcome finding's How it decided includes the judge record", async () => {
+    const records = [record(), record({ step: "judge", model: "gpt-oss:20b", error: null, quote_checks: [] })];
+    fakeApi({ ...SESSION, [ONE]: judged([]), [TRACE]: { trace: trace(records), failed_trace: null } });
+    open();
+    await userEvent.click(await finding(/^Outcome/));
+    const how = await card("How it decided");
+    expect(within(how).getByText(/Judge, gpt-oss:20b/)).toBeTruthy();
+    expect(within(how).getByRole("heading", { name: "Judge review, attempt 1" })).toBeTruthy();
+  });
+
+  it("keeps the selection when the verdicts arrive", async () => {
+    const routes: Record<string, unknown> = { ...SESSION, [ONE]: report(), [TRACE]: TRACED };
+    fakeApi(routes);
+    open();
+    await userEvent.click(await finding(/^Outcome/));
+    const verdicts = [verdict("outcome", "disagree")];
+    routes[ONE] = report({ judge: { model: "gpt-oss:20b", status: "ok", verdicts } }, { needs_review: ["judge_disagrees"] });
+    FakeSocket.event("insights_ready", {});
+    await screen.findByText("Judge disagrees");
+    expect((await finding(/^Outcome/)).getAttribute("aria-pressed")).toBe("true");
+  });
+});

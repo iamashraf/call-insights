@@ -27,7 +27,7 @@ export default function HowItDecided({ records, turns }: Props) {
     <ol className={styles.records}>
       {records.map((r, i) => (
         <li key={i}>
-          <h3>Attempt {r.attempt}</h3>
+          <h3>{r.step === "judge" ? "Judge review, attempt" : "Attempt"} {r.attempt}</h3>
           <p>
             {label(r.step)}, {r.model}, {(r.duration_ms / 1000).toFixed(1)} s, {tokens(r)}
           </p>

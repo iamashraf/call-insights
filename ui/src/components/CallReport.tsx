@@ -5,6 +5,7 @@ import type { CallDetail, Insights, Quote, StepName, TraceResponse } from "../ap
 import { label } from "../format";
 import styles from "../styles.module.css";
 import { CallHeader, seek, TonePanel } from "./CallView";
+import { Verdict } from "./Chips";
 import Findings, { type Finding, OldFindings } from "./Findings";
 import HowItDecided, { FailedTrace } from "./HowItDecided";
 import QualityPanel from "./QualityPanel";
@@ -22,7 +23,8 @@ function Decided({ step, trace, turns }: { step: StepName; trace: Props["trace"]
   if (trace === null) body = <p>Loading the trace…</p>;
   else if (trace === "error") body = <p>The trace could not be loaded.</p>;
   else if (!trace.trace) body = <p>No trace for this analysis.</p>;
-  else body = <HowItDecided records={trace.trace.records.filter((r) => r.step === step)} turns={turns} />;
+  // The judge reviews every step in one request, so its record belongs to each.
+  else body = <HowItDecided records={trace.trace.records.filter((r) => r.step === step || r.step === "judge")} turns={turns} />;
   return (
     <section className={styles.card} aria-labelledby="how">
       <h2 id="how">How it decided</h2>
@@ -35,10 +37,14 @@ function Decided({ step, trace, turns }: { step: StepName; trace: Props["trace"]
 export default function CallReport({ detail, insights, trace }: Props) {
   const [chosen, setChosen] = useState<Selected>(null);
   // Every fetch brings new objects; only different content counts as new results.
-  const results = useMemo(() => JSON.stringify(insights), [insights]);
+  // The judge reports later: its block and the review reason it may add are not new results.
+  const results = useMemo(
+    () => JSON.stringify(insights, (key, value: unknown) => (key === "judge" || key === "needs_review" ? undefined : value)),
+    [insights],
+  );
   const selected = chosen?.results === results ? chosen : null;
   const audio = useRef<HTMLAudioElement>(null);
-  const { findings, turns } = insights;
+  const { findings, turns, judge } = insights;
   const failed = trace !== null && trace !== "error" ? trace.failed_trace : null;
   // Done here, not in an effect: a refetch must not replay the audio.
   const select = (key: string, step: StepName, { evidence, quotes }: Finding) => {
@@ -61,14 +67,24 @@ export default function CallReport({ detail, insights, trace }: Props) {
           <section className={styles.card} aria-labelledby="summary">
             <h2 id="summary">The model's summary</h2>
             <p>{summary}</p>
+            <Verdict judge={judge} target="summary" />
+            {judge && (
+              <p className={styles.note}>
+                {judge.status === "failed" ? "Judge failed" : "Verdicts by judge model"}: {judge.model}
+              </p>
+            )}
           </section>
           {findings ? (
-            <Findings findings={findings} selected={selected?.key ?? null} onSelect={select} />
+            <Findings findings={findings} judge={judge} selected={selected?.key ?? null} onSelect={select} />
           ) : (
             <OldFindings insights={insights} />
           )}
           {findings && selected && <Decided step={selected.step} trace={trace} turns={turns} />}
-          <Timeline turns={turns} moments={insights.key_moments} listMoments={!findings} />
+          <Timeline turns={turns} moments={insights.key_moments} listMoments={!findings}>
+            <Verdict judge={judge} target="trajectory">
+              Caller mood trend: {label(insights.caller_sentiment.trajectory)}.
+            </Verdict>
+          </Timeline>
           <TonePanel insights={insights} />
           <QualityPanel quality={detail.quality} />
         </div>
