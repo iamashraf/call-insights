@@ -53,6 +53,13 @@ const findings = z.object({
   needs_review: z.array(z.string()),
 });
 
+// The optional second model's review. target: a finding's name, or "<list>:<position>".
+const judge = z.object({
+  model: z.string(),
+  status: z.enum(["ok", "failed"]),
+  verdicts: z.array(z.object({ target: z.string(), verdict: z.enum(["agree", "disagree", "unsure"]), why: z.string() })),
+});
+
 const insights = z.object({
   summary: nullable(z.string()),
   reason: z.string(),
@@ -72,10 +79,12 @@ const insights = z.object({
   key_moments: z.array(z.object({ t: z.number(), type: z.string(), note: z.string() })),
   turns: z.array(liveTurn.omit({ turn_id: true })),
   findings: findings.nullish(), // null or absent: analysed before findings existed
+  // Absent when the judge is off. As with quality, a bad block must not cost the rest of the call.
+  judge: judge.optional().catch(undefined),
 });
 
 const traceRecord = z.object({
-  step: z.union([stepName, z.enum(["transcription", "tone"])]),
+  step: z.union([stepName, z.enum(["transcription", "tone", "judge"])]),
   attempt: z.number(),
   model: z.string(),
   prompt: nullable(z.array(z.record(z.string(), z.string()))),
@@ -206,6 +215,7 @@ export type Insights = z.infer<typeof insights>;
 export type CallDetail = z.infer<typeof callDetail>;
 export type StepName = z.infer<typeof stepName>;
 export type Quote = z.infer<typeof quote>;
+export type Judge = z.infer<typeof judge>;
 export type Findings = z.infer<typeof findings>;
 export type Trace = z.infer<typeof trace>;
 export type TraceRecord = z.infer<typeof traceRecord>;

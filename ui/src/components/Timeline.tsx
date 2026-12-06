@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { Insights, Turn } from "../api";
 import { clock, TONE_COLORS, toneColor } from "../format";
@@ -12,9 +13,14 @@ function ToneDot({ cx, cy, payload, index }: { cx?: number; cy?: number; payload
 }
 
 // listMoments false: the moments are listed elsewhere (as findings), so only the chart marks them.
-type Props = { turns: Omit<Turn, "turn_id">[]; moments: Insights["key_moments"]; listMoments?: boolean };
+type Props = {
+  turns: Omit<Turn, "turn_id">[];
+  moments: Insights["key_moments"];
+  listMoments?: boolean;
+  children?: ReactNode; // shown under the heading
+};
 
-export default function Timeline({ turns, moments, listMoments = true }: Props) {
+export default function Timeline({ turns, moments, listMoments = true, children }: Props) {
   const points: Point[] = turns
     .filter((t) => t.sentiment !== null)
     .map((t) => ({
@@ -27,6 +33,7 @@ export default function Timeline({ turns, moments, listMoments = true }: Props) 
   return (
     <section className={styles.card} aria-labelledby="timeline">
       <h2 id="timeline">Sentiment timeline</h2>
+      {children}
       {points.length === 0 ? (
         <p>No scored turns yet.</p>
       ) : (
