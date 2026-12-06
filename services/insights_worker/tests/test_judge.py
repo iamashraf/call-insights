@@ -229,3 +229,17 @@ def test_cloud_judge_model_is_refused_without_raising(monkeypatch: pytest.Monkey
     out, log = _judge(model="gpt-oss:120b-cloud")
     assert (out.status, out.verdicts) == ("failed", []) and sent == []
     assert [r.error for r in log.records] == ["CloudModelError"]
+
+
+def test_trajectory_not_offered_without_caller_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    chat = Chat(monkeypatch, _reply(("summary", "agree")))
+    _judge(_insights(turns=1))  # one agent turn, no caller turn
+    items = json.loads(chat.calls[0]["messages"][1]["content"].split("Analysis (JSON data):\n", 1)[1])
+    assert "trajectory" not in [i["target"] for i in items]
+
+
+def test_warning_carries_call_uuid(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    Chat(monkeypatch, _reply(("nope", "agree")))
+    with caplog.at_level(logging.WARNING):
+        _judge()
+    assert caplog.records and all(r.call_uuid == UUID for r in caplog.records)  # type: ignore[attr-defined]

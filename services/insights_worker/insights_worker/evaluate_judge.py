@@ -51,13 +51,17 @@ def load(path: Path) -> list[JudgeCase]:
 
 
 def targets(result: Insights) -> list[str]:
-    """Everything in one analysis that can get a verdict."""
-    found = ["summary"] if result.summary else []
-    found += ["reason", "outcome", "trajectory"]
-    if f := result.findings:
-        sizes = {"next_step": len(f.next_steps), "key_moment": len(f.key_moments)}
-        sizes["scorecard"] = len(f.scorecard)
-        found += [f"{name}:{i}" for name, n in sizes.items() for i in range(n)]
+    """Everything the worker offers the judge in one analysis (see judge._items)."""
+    f = result.findings
+    found = ["summary"] if result.summary is not None else []
+    if f is None:
+        return found
+    found += ["reason"] if f.reason.category is not None else []
+    found += ["outcome"] if f.outcome.value is not None else []
+    found += ["trajectory"] if any(t.speaker == "caller" for t in result.turns) else []
+    found += [f"next_step:{i}" for i in range(len(f.next_steps))]
+    found += [f"key_moment:{i}" for i in range(len(f.key_moments))]
+    found += [f"scorecard:{i}" for i, s in enumerate(f.scorecard) if s.answer is not None]
     return found
 
 

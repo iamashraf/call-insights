@@ -153,3 +153,19 @@ def test_case_file_is_valid() -> None:
     assert correct >= 30
     kinds = {p.split(":")[0] for c in cases for p in c.planted}
     assert kinds == {"summary", "reason", "outcome", "trajectory", "next_step", "key_moment", "scorecard"}
+
+
+def test_targets_match_what_the_worker_offers() -> None:
+    from insights_worker import judge
+
+    case = first("a", [])
+    f = case.insights.findings
+    assert f is not None
+    f.reason.category = None
+    f.outcome.value = None
+    f.scorecard[0].answer = None
+    agent_only = [t for t in case.insights.turns if t.speaker == "agent"]
+    result = case.insights.model_copy(update={"turns": agent_only})
+    result.findings = f
+    assert targets(result) == [i["target"] for i in judge._items(result)]
+    assert "trajectory" not in targets(result) and "scorecard:0" not in targets(result)

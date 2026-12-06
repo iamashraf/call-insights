@@ -67,8 +67,10 @@ def _items(result: Insights) -> list[dict[str, Any]]:
         items.append({"target": "reason", "finding": reason, "quotes": _quotes(f.reason.quotes)})
     if f.outcome.value is not None:
         items.append({"target": "outcome", "finding": f.outcome.value, "quotes": _quotes(f.outcome.quotes)})
-    trend = f"the caller's mood {result.caller_sentiment.trajectory} from the start to the end of the call"
-    items.append({"target": "trajectory", "finding": trend})
+    if any(t.speaker == "caller" for t in result.turns):  # else the trend is the default "flat", not scored
+        mood = result.caller_sentiment.trajectory
+        trend = f"the caller's mood {mood} from the start to the end of the call"
+        items.append({"target": "trajectory", "finding": trend})
     items += [
         {"target": f"next_step:{i}", "finding": s.text, "quotes": _quotes(s.quotes)}
         for i, s in enumerate(f.next_steps)
@@ -153,7 +155,7 @@ async def _ask(messages: list[dict[str, str]], room: int, model: str, log: Trace
         )  # fmt: skip
         if parsed is not None:
             return parsed
-        logger.warning("judge attempt %d failed: %s", attempt, failure)
+        logger.warning("judge attempt %d failed: %s", attempt, failure, extra={"call_uuid": log.call_uuid})
         if too_long or reply is None:  # a retry would hit the same limit, or hold the queue another timeout
             return None
     return None
@@ -177,11 +179,11 @@ async def judge(result: Insights, model: str, log: TraceLog) -> Judge:
             return failed
         verdicts = _verdicts(reply, {item["target"] for item in items})
         if not verdicts:
-            logger.warning("judge gave no usable verdict")
+            logger.warning("judge gave no usable verdict", extra={"call_uuid": log.call_uuid})
             return failed
         return Judge(model=model, status="ok", verdicts=verdicts)
     except Exception as e:  # noqa: BLE001 - class only: a message can quote model or transcript text
-        logger.warning("judge failed: %s", type(e).__name__)
+        logger.warning("judge failed: %s", type(e).__name__, extra={"call_uuid": log.call_uuid})
         return failed
 
 
