@@ -9,4 +9,4 @@ COPY fetch_voice.py /tmp/fetch_voice.py
 RUN python /tmp/fetch_voice.py && rm /tmp/fetch_voice.py
 USER 10001:10001
 # Reads text on stdin, writes the WAV to stdout (Piper itself needs a seekable file).
-ENTRYPOINT ["sh", "-c", "python -m piper -m /voices/en_US-amy-medium.onnx -f /tmp/out.wav && cat /tmp/out.wav"]
+ENTRYPOINT ["sh", "-c", "python -m piper -m /voices/en_US-norman-medium.onnx -f /tmp/out.wav && cat /tmp/out.wav"]
