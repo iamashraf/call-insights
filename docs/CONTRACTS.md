@@ -1,4 +1,6 @@
-# Service contracts (binding)
+# Service contracts
+
+What each service listens on, accepts, writes and sends. The code and tests (`tests/test_contracts.py`, the service test suites) follow this file; change both together.
 
 ## Services, ports, identities
 | Service | Listens (internal) | TLS server | Client certs it accepts |
@@ -63,8 +65,8 @@ A call with no pending record (never seen answered) is recorded as source `softp
 
 Storage reads refuse symlinks and anything that is not a regular file. insights-worker requires an `https` `API_INTERNAL_URL`. A rerun that dies between writing results runs again at the next start. A call whose job twice killed the worker is not requeued and gets `insights_failed` with reason `RepeatedCrash`.
 
-Package `insights` (owned by analysis) exports:
-- `insights.storage.Storage` protocol: `put(key:str,data:bytes)`, `get(key)->bytes`, `open_writer(key)->BinaryIO` (atomic on close), `list(prefix)->list[str]`, `path(key)->Path`; `LocalStorage(root: Path)` rejects traversal. `call_prefix(uuid, started_at: datetime)->str`.
+Package `insights` (`services/insights`, shared by the Python services) exports:
+- `insights.storage.Storage` protocol: `put(key:str,data:bytes)`, `get(key)->bytes`, `open_writer(key)->BinaryIO` (atomic on close), `list(prefix)->list[str]`, `find_call(uuid)->str|None` (the call folder), `path(key)->Path`; `LocalStorage(root: Path)` rejects traversal. `call_prefix(uuid, started_at: datetime)->str`.
 - `insights.schemas`: pydantic `Metadata`, `TapStats`, `Insights`, `Findings`, `Trace`, `Turn`, `Event`, `Scenario`, `AudioQuality`, `LegRtp`.
 - `insights.analysis`: `SENTIMENT_DEFINITION`, `REASON_CATEGORIES`, `SCORECARD`.
 - `insights.redact.redact(text)->str`; `insights.logging.setup(service)` (JSON lines); `insights.tls.server_context(...)`, `client_context(...)`, `peer_name(peercert)`, `peer_allowed(peercert, names)`, `allowlist_protocol(names)`.
@@ -74,7 +76,28 @@ Package `insights` (owned by analysis) exports:
 metadata.json: `{call_uuid, sip_call_id, source:"softphone"|"scenario:<id>", caller, callee, started_at, ended_at, duration_s, tap:{status:"ok"|"partial"|"missing", frames_dropped, reconnects}, files:{baseline:{name,sha256}, tap:{name,sha256}|null}}`
 tap-stats.json: `{frames_received, frames_missing, reconnects, gaps:[{at_ms,len_ms}], complete, next_seq}`. `next_seq` is the next seq the saved audio expects; it is null after a crash recovery, and during a finalize until the audio is published (written null first, so a crash in between cannot leave an older value beside newer audio). If that first write fails, the audio is not published: it stays as the `.part` file, and recover() publishes it later with `next_seq` null. Publishing anyway would leave a stale `next_seq` with no `.part` for recover() to clear. Readers may briefly see this first write (`complete:false`, `next_seq:null`) before the final one. It is absent in older files.
 Tail loss at stop: mod_audio_tap's `stop` carries `frames_sent` and `frames_dropped`, counted over the whole tap. Each captured frame gets a seq, and their sum counts every seq except a frame whose write failed (`tap_ws.c:1102`): that frame is neither sent nor dropped. So the tail can be undercounted by one frame per failed write; it never invents loss. If the sum is above the next expected seq, tap-receiver adds the difference to `frames_missing` as a gap at the end of the file. After a receiver restart the next expected seq comes from the saved `next_seq`, so frames sent to the old receiver count even with no frame before the stop. Without it, the first frame after the restart takes that loss from `ts_ms`, and a stop with no frame in between misses it. Seq holes already counted are not counted again. `complete` stays true, since a received `stop` ends the stream cleanly; rec-controller gives `tap.status` `partial` for any `frames_missing` above 0. A count that is absent or not an integer from 0 to 2^32 - 1 adds nothing. `stop.reason` is not consulted: only the counts decide.
-insights.json: the object in spec B.6.5, with these changes. `summary` and `outcome` may be null. It may carry `findings` (`insights.schemas.Findings`): `{reason, outcome, next_steps, key_moments, scorecard, failed_steps, needs_review}`; each finding has `evidence` and `quotes:[{turn,words}]`, where `turn` indexes `turns`. A file without `findings` was analysed before findings existed.
+insights.json (`insights.schemas.Insights`). Times are seconds from the start of the recording. Scores run from -1 to 1.
+
+| Field | Value |
+| --- | --- |
+| `call_uuid`, `source` | as in metadata.json |
+| `summary` | text, or null when the summary step failed |
+| `reason` | text |
+| `outcome` | `resolved`, `unresolved`, `escalated`, `abandoned` or null |
+| `next_steps` | list of text |
+| `caller_sentiment` | `{start, end, overall, trajectory}`; trajectory `improved`, `worsened` or `flat` |
+| `caller_tone` | `{dominant, distribution: {<tone>: share}}` |
+| `agent_tone` | `{dominant}` |
+| `tone_text_mismatches` | `[{t, text, text_label, tone}]`: the words and the voice disagree |
+| `key_moments` | `[{t, type, note}]`; type `frustration`, `escalation`, `resolution` or `confusion` |
+| `turns` | `[{t, end, speaker, text, sentiment, label, tone, tone_conf}]`; speaker `caller` or `agent`, label `positive`, `neutral` or `negative`, tone_conf 0 to 1 |
+| `models` | `{asr, llm, tone}`: model names |
+| `processing_ms` | analysis time |
+| `findings` | see below; absent or null in files analysed before findings existed |
+| `judge` | see below; absent when the call was not judged |
+
+A tone is one of the nine emotion2vec+ classes: `angry`, `disgusted`, `fearful`, `happy`, `neutral`, `other`, `sad`, `surprised`, `unknown`.
+`findings` (`insights.schemas.Findings`): `{reason, outcome, next_steps, key_moments, scorecard, failed_steps, needs_review}`; each finding has `evidence` and `quotes:[{turn,words}]`, where `turn` indexes `turns`.
 It may also carry `judge` (`insights.schemas.Judge`): `{model, status:"ok"|"failed", verdicts:[{target, verdict:"agree"|"disagree"|"unsure", why}]}` (max 64 verdicts, `why` max 1000 characters, redacted). `model` is `JUDGE_MODEL` cut to 200 characters. `target` is `summary`, `reason`, `outcome`, `trajectory` (caller mood trend, offered only when the call has a caller turn), or `next_step:<i>`, `key_moment:<i>`, `scorecard:<i>`, where `<i>` is the position in that `findings` list (ASCII digits, no leading zeros). An item without a verdict was not judged; it is never counted as agreed. `"failed"` carries no verdicts; `"ok"` carries at least one. The judge never changes an analyzer value. A file without `judge` has not been judged: the judge was off, has not finished, was stopped, the call had no speech, or the file is older.
 Local models only: `insights.clients.chat` refuses `OLLAMA_MODEL` and `JUDGE_MODEL` names that end in `:cloud` or `-cloud` (any case), because an Ollama cloud model would send the transcript off the host. The check is by name only. A refused analyzer model fails the call like any other model error; a refused judge model gives judge `failed`.
 Judging: one request to `JUDGE_MODEL` (one retry if the reply does not match the schema), with `num_predict` set to the reply room, then the model is unloaded (`keep_alive: 0`). Failed findings (null summary, reason category, outcome or scorecard answer) are not offered. Verdicts on targets that were not offered, or that the reply names twice, are dropped. The transcript and analysis must leave 512 + 200 tokens per item of the 8192-token context for the reply; a longer call is `failed` without a request, and so is a reply cut at the context or at `num_predict`.
@@ -119,7 +142,23 @@ PUT `/internal/calls/{uuid}` body. api reads insights.json from storage.
 The fields from `analysis_version` down are optional. The api stores every one on each PUT, so an omitted field clears the earlier value.
 
 ## api public
-As spec B.6.7. `WS /api/live` sends the Event object above. `status`: `in_progress|processing|ready|failed`. List item: `{uuid,source,caller,callee,started_at,duration,status,outcome,overall_sentiment,dominant_tone,summary_short,reason_category,needs_review,analysis_version}`; the last three are null until a result is stored. Detail: `{call: <item>, insights: Insights|null, live_turns: [...], summary: str|null, quality: {network: {caller: LegRtp|null, agent: LegRtp|null}, audio: AudioQuality|null}}`; each part is null when its file is missing or invalid. CSRF: `GET /api/auth/session` returns `{csrf_token}`; send header `X-CSRF-Token`. Requests the UI makes by itself send `X-Auto-Request: 1`, which does not extend the session.
+Served at `https://localhost:8443/api` through the ui proxy. Every route except login needs the session cookie. Requests other than GET, HEAD and OPTIONS also need an allowed `Origin` (`UI_ORIGIN`) and the `X-CSRF-Token` header. A session ends after 15 minutes idle or 12 hours in all.
+
+| Route | Does |
+| --- | --- |
+| `POST /api/auth/login` | body `{password}` (the `ui_password` secret); sets the cookie, returns `{csrf_token}`. 429 after 5 attempts a minute from one client or 30 from all |
+| `GET /api/auth/session` | `{csrf_token}` |
+| `POST /api/auth/logout` | 204, ends the session |
+| `GET /api/dashboard` | counts, see below |
+| `GET /api/calls` | list items, filters below |
+| `GET /api/calls/{uuid}` | detail, see below; 404 for an unknown call |
+| `GET /api/calls/{uuid}/trace` | see below |
+| `GET /api/calls/{uuid}/audio` | WAV: the baseline recording, else the tap audio once processing is over. 404 while the call is in progress |
+| `GET /api/scenarios` | `[{id, title, description, expected: {outcome, trajectory}}]` from `scenarios/` |
+| `POST /api/scenarios/{id}/run` | `{call_uuid}`; 404 unknown scenario, 502 runner failure |
+| `WS /api/live` | live events, below; closed with 1008 for a bad origin, no session, a full hub or an expired session |
+
+`WS /api/live` sends the Event object above. `status`: `in_progress|processing|ready|failed`. List item: `{uuid,source,caller,callee,started_at,duration,status,outcome,overall_sentiment,dominant_tone,summary_short,reason_category,needs_review,analysis_version}`; the last three are null until a result is stored. Detail: `{call: <item>, insights: Insights|null, live_turns: [...], summary: str|null, quality: {network: {caller: LegRtp|null, agent: LegRtp|null}, audio: AudioQuality|null}}`; each part is null when its file is missing or invalid. CSRF: `GET /api/auth/session` returns `{csrf_token}`; send header `X-CSRF-Token`. Requests the UI makes by itself send `X-Auto-Request: 1`, which does not extend the session.
 
 GET `/api/calls` query parameters, all optional and combined with AND. A bad value gets 422.
 
@@ -155,11 +194,20 @@ GET `/api/dashboard`: `calls` counts every call, whatever its status. Every othe
 GET `/api/calls/{uuid}/trace` returns `{trace: Trace|null, failed_trace: Trace|null}`, 404 for an unknown call. A file that is missing or invalid is null. `failed_trace` is set only when there is no `trace` or it started later.
 
 ## scenario-runner
-HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m scenario_runner render|run <id>`. `serve` renders missing or stale audio for every scenario before it listens; a scenario added or edited later renders on its first run. YAML in `scenarios/` per spec B.6.8 plus `description`.
+HTTP 8300 (mTLS, api only): POST `/run/{id}` -> `{call_uuid}`. CLI `python -m scenario_runner render|run <id>`. `serve` renders missing or stale audio for every scenario before it listens; a scenario added or edited later renders on its first run. One YAML file per scenario, `scenarios/<id>.yaml` (`insights.schemas.Scenario`, unknown fields rejected):
+
+| Field | Value |
+| --- | --- |
+| `id` | lowercase letters and digits joined by `-`, max 64; must equal the file name |
+| `title`, `description` | text for the UI |
+| `expected` | `{outcome, trajectory}`, the result the call should get; the scenario tests check it |
+| `voices` | `{caller, agent}`: Piper voice names (`services/scenario_runner/scenario_runner/fetch_voices.py`) |
+| `turns` | 1 to 100 of `{speaker, text, pause_after_ms}`; speaker `caller` or `agent`, text 1 to 1000 characters, pause 0 to 15000 ms (default 300) |
 
 ## FreeSWITCH channel contract
 Inbound legs set channel variables `call_source` (`softphone` or `scenario:<id>`) and `record_path`. Only those legs are tapped. Recording: `/recordings/<uuid>.wav`.
 rec-controller sends `bgapi audio_tap <uuid> start <TAP_URL> {"metadata":{call_source,caller,callee,sip_call_id,call_started_at}}` and `bgapi uuid_exists <uuid>`. esl-filter (`freeswitch/esl-filter/esl_filter.py`) forwards only the exact lines the clients build: rec-controller `userauth`, its `event json ...` subscription, `bgapi audio_tap <uuid> start <TAP_URL> <canonical {"metadata":{...}} JSON>` and `bgapi uuid_exists <uuid>`; scenario-runner `userauth`, `event plain CHANNEL_ANSWER BACKGROUND_JOB`, the fixed originate template (`rtp_secure_media=mandatory:AES_CM_128_HMAC_SHA1_80`, `sip_h_X-Scenario=<id>`, `&playback(<PLAYBACK_DIR>/<id>/caller.wav)`, via `kamailio:5062`) and `bgapi uuid_kill <uuid>`. Anything else closes the connection. Behind it, FreeSWITCH's own ESL user allow-lists apply. Plain `auth` is refused. FreeSWITCH has no system/spawn commands. tap-receiver uses `call_started_at` if it is within a day of the tap's `started_at`.
 
 `bgapi uuid_exists` with the all-zero uuid is also rec-controller's liveness probe, sent after 15 s of silence. Another 15 s of silence reconnects. Unfinished calls are swept on connect and every 60 s.
-Module: https://github.com/iamashraf/mod_audio_tap at the commit in `freeswitch/mod_audio_tap.commit`. Its config takes the bearer token from `auth-bearer-file`. `make module-src` exports it with `git archive` from a local clone (`AUDIO_TAP_SRC`) to `build/mod_audio_tap`, the build context `audiotap` (repo is private; no git credentials in images). The image records the id in `/usr/local/share/mod_audio_tap.commit`. Base image `localhost/freeswitch-base:1.11.4`, built by `make base` from the same export (FreeSWITCH prefix and libwebsockets installed, with headers and pkg-config).
+Module: mod_audio_tap, a separate repository (README, Quick start, says where to clone it), at the commit in `freeswitch/mod_audio_tap.commit`. Its config takes the bearer token from `auth-bearer-file`. `make module-src` exports it with `git archive` from a local clone (`AUDIO_TAP_SRC`, default `../mod_audio_tap`) to `build/mod_audio_tap`, the build context `audiotap`, so no git credentials reach an image. The image records the id in `/usr/local/share/mod_audio_tap.commit`. Base image `localhost/freeswitch-base:1.11.4`, built by `make base` from the same export (FreeSWITCH prefix and libwebsockets installed, with headers and pkg-config). `make up` and `make build` stop first when the clone or the base image is missing.
+`AUDIO_TAP` decides whether the image loads the module. compose passes `${AUDIO_TAP:-off}`, so the stack runs without a live tap unless `.env` sets `AUDIO_TAP=on`. The `on` default in `freeswitch/Containerfile` applies only to a build outside compose.
