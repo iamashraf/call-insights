@@ -16,7 +16,7 @@ ref=$(cat "$pin")
 case $ref in *[!0-9a-f]*) ref= ;; esac
 [ ${#ref} = 40 ] || die "$pin must hold one full 40-character commit id"
 # .git test: git run in a subdirectory would archive only that subdirectory.
-[ -e "$src/.git" ] || die "no git clone at $src (clone mod_audio_tap there or set AUDIO_TAP_SRC)"
+[ -e "$src/.git" ] || die "no git clone at $src (clone mod_audio_tap there as the README says, or set AUDIO_TAP_SRC)"
 [ "$(git -C "$src" cat-file -t "$ref" 2>/dev/null)" = commit ] \
   || die "$ref is not a commit in $src (fetch it there)"
 

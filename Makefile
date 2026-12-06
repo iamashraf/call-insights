@@ -4,7 +4,7 @@ export
 
 PODMAN ?= podman
 COMPOSE ?= podman compose
-# The model the spec measures. A value in .env wins.
+# The model the eval sets and scenario runs were measured with. A value in .env wins.
 OLLAMA_MODEL ?= llama3.1:8b
 # docker-compose (podman's default provider here) rejects external podman secrets.
 export PODMAN_COMPOSE_PROVIDER ?= podman-compose
@@ -24,26 +24,33 @@ RUN   = $(PODMAN) run --rm --cap-drop ALL --security-opt no-new-privileges
 SRC   = -v "$(CURDIR):/src:ro,Z" -w /src
 IMAGES = kamailio freeswitch esl-filter rec-controller tap-receiver insights-worker api scenario-runner ui
 CONTAINERFILES = $(shell git ls-files '*Containerfile')
+# The FreeSWITCH base image that `make base` builds (ARG BASE in freeswitch/Containerfile).
+FS_BASE = $(shell sed -n 's/^ARG BASE=//p' freeswitch/Containerfile)
 # Base images are digest-pinned; distro packages follow the distro's security updates.
 HADOLINT_IGNORE = --ignore DL3008 --ignore DL3018
 
-.PHONY: help up down build pki pki-rotate secrets prompts host-check host-proxy hooks scenario eval eval-judge \
+.PHONY: help up down build need-base pki pki-rotate secrets prompts host-check host-proxy hooks scenario eval eval-judge \
         module-src base test test-infra test-py test-ui e2e e2e-kamailio security lint-containers ruff pip-audit \
         npm-audit gitleaks trivy tls-check check
 
 help:
 	@echo "up down build base module-src pki pki-rotate secrets prompts host-check host-proxy hooks"
-	@echo "test (unit) e2e (needs secrets) security check scenario NAME=<id> eval SET=tuning|holdout eval-judge JUDGE_MODEL=<model>"
+	@echo "test (unit) test-infra e2e (needs secrets) e2e-freeswitch e2e-fake security tls-check check"
+	@echo "scenario NAME=<id> eval SET=tuning|holdout eval-judge JUDGE_MODEL=<model>"
 
 # --- stack ---
-up: pki secrets prompts module-src
+up: need-base pki secrets prompts
 	$(COMPOSE) up -d --build
 
 down:
 	$(COMPOSE) down
 
-build: prompts module-src
+build: need-base prompts
 	$(COMPOSE) build
+
+# Listed first by `up` and `build`, so a missing module clone or base image stops them before pki and secrets.
+need-base: module-src
+	@$(PODMAN) image exists $(FS_BASE) || { echo "need-base: no image $(FS_BASE); run make base first (see README)" >&2; exit 1; }
 
 # The pinned mod_audio_tap commit (freeswitch/mod_audio_tap.commit), exported to build/mod_audio_tap.
 module-src:
@@ -185,7 +192,7 @@ e2e-fake: prompts module-src
 	FAKE="$(COMPOSE) -f compose.yaml -f tests/e2e/fake/compose.fake.yaml --profile fake" RUN="$(RUN)" \
 	  PODMAN="$(PODMAN)" sh tests/e2e/fake/run.sh
 
-# podman-compose down can hang on this machine; remove the two containers directly.
+# podman-compose down can hang; remove the two containers directly.
 e2e-clean:
 	-$(PODMAN) rm -f -t 2 call-insights_kamailio_1 call-insights_fake-freeswitch_1 >/dev/null
 
