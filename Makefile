@@ -40,8 +40,12 @@ help:
 	@echo "scenario NAME=<id> eval SET=tuning|holdout eval-judge JUDGE_MODEL=<model>"
 
 # --- stack ---
+# model-fetch runs before `up`, not as a depends_on: podman refuses to start or restart a container whose
+# dependency has exited, so a worker that crashed would stay down.
 up: need-base pki secrets prompts
-	$(COMPOSE) up -d --build
+	$(COMPOSE) build
+	$(COMPOSE) run --rm model-fetch
+	$(COMPOSE) up -d
 
 down:
 	$(COMPOSE) down

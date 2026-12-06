@@ -171,7 +171,6 @@ services:
     build: {context: ., dockerfile: services/tap_receiver/Containerfile}
     image: localhost/call-insights-tap-receiver
     networks: [internal, models]
-    depends_on: {model-fetch: {condition: service_completed_successfully}}
     volumes: [calls-data:/data/calls, model-cache:/cache]
     environment:
       <<: *py-env
@@ -188,7 +187,6 @@ services:
     build: {context: ., dockerfile: services/insights_worker/Containerfile}
     image: localhost/call-insights-insights-worker
     networks: [internal, models]
-    depends_on: {model-fetch: {condition: service_completed_successfully}}
     volumes: [calls-data:/data/calls, model-cache:/cache]
     environment:
       <<: *py-env

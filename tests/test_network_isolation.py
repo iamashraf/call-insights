@@ -162,12 +162,22 @@ def test_model_fetch_is_a_minimal_one_shot_alone_on_its_network() -> None:
     assert int(str(fetch["user"]).split(":")[0]) != 0
 
 
-def test_workers_wait_for_model_fetch_and_share_its_cache() -> None:
+def test_workers_share_the_cache_and_do_not_depend_on_model_fetch() -> None:
+    # podman will not start or restart a container whose dependency has exited, so a depends_on on
+    # the one-shot model-fetch would keep a crashed worker down.
     for name in WORKERS:
         svc = SERVICES[name]
-        assert svc["depends_on"] == {"model-fetch": {"condition": "service_completed_successfully"}}, name
+        assert "depends_on" not in svc, name
         assert "model-cache:/cache" in svc["volumes"], name
         assert svc["environment"]["MODELSCOPE_CACHE"] == "/cache/modelscope", name
+
+
+def test_make_up_runs_model_fetch_before_starting_the_stack() -> None:
+    make = (ROOT / "Makefile").read_text()
+    recipe = re.search(r"^up:.*\n((?:\t.*\n)+)", make, re.M)
+    assert recipe, "no up target"
+    steps = recipe[1]
+    assert steps.index("run --rm model-fetch") < steps.index("up -d")
 
 
 def test_static_ips_are_outside_the_dynamic_range() -> None:

@@ -183,7 +183,7 @@ podman forwards `host.containers.internal` to the Mac's loopback. A container wi
 
 - tap-receiver and insights-worker sit only on networks with no route out. They reach the host proxy through host-relay, which shares only the `models` network with them. It forwards TCP to `host.containers.internal:9443` and nothing else, so TLS and client certificates pass through unchanged.
 - freeswitch must stay on the `edge` network for the media ports. Its network namespace rejects new connections to the podman host side (192.168.127.0/24, 169.254.0.0/16 and the address of `host.containers.internal`). A one-shot container with only NET_ADMIN adds that rule, and freeswitch does not start until it is in place.
-- The tone model is the one download the workers need. model-fetch, a one-shot container alone on its own network, downloads it into the `model-cache` volume and checks its sha256 values. The workers start after it and load the model offline. A complete cache needs no network, so the stack also starts offline.
+- The tone model is the one download the workers need. model-fetch, a one-shot container alone on its own network, downloads it into the `model-cache` volume and checks its sha256 values. `make up` runs it before starting the stack, and the workers load the model offline. A complete cache needs no network, so the stack also starts offline.
 - `make check-loopback` checks both on a running stack, with a decoy listener on a random loopback port.
 
 What stays open:
