@@ -705,7 +705,7 @@ requires-dist = [
     { name = "modelscope", marker = "extra == 'tone'", specifier = ">=1.20" },
     { name = "numpy", marker = "extra == 'tone'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'vad'", specifier = ">=1.26" },
-    { name = "pydantic", specifier = ">=2.9" },
+    { name = "pydantic", specifier = ">=2.12" },
     { name = "silero-vad", marker = "extra == 'vad'", specifier = ">=5.1" },
     { name = "torch", marker = "extra == 'tone'", specifier = ">=2.4", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch", marker = "extra == 'vad'", specifier = ">=2.4", index = "https://download.pytorch.org/whl/cpu" },

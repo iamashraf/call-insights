@@ -139,6 +139,7 @@ ReviewReason = Literal[
     "caller_ends_negative",
     "sentiment_worsened",
     "tone_words_disagree",
+    "judge_disagrees",
 ]
 ScorecardId = Annotated[str, Field(pattern=r"^[a-z_]{1,40}$")]
 
@@ -159,7 +160,7 @@ class CallResult(In):
     reason_category: ReasonCategory | None = None
     reason_evidence: Evidence | None = None
     outcome_evidence: Evidence | None = None
-    needs_review: Annotated[list[ReviewReason], Field(max_length=7)] | None = None
+    needs_review: Annotated[list[ReviewReason], Field(max_length=8)] | None = None
     scorecard: Annotated[dict[ScorecardId, ScoreCell], Field(max_length=20)] | None = None
     trajectory: Trajectory | None = None
 

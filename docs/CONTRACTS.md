@@ -36,6 +36,7 @@ Other env the code reads:
 | `PLAYBACK_DIR` (build dir as FreeSWITCH sees it) | scenario-runner | `/scenarios` |
 | `PIPER_VOICES_DIR` | scenario-runner | `/voices` |
 | `MODELSCOPE_CACHE` (writable volume for the tone model) | modelscope library | library default |
+| `JUDGE_MODEL` (local Ollama model that reviews the analysis) | insights-worker | empty: judge off |
 
 Required, with no default: `OLLAMA_MODEL` (tap-receiver, insights-worker), `API_INTERNAL_URL` (tap-receiver, rec-controller), `JOBS_URL` and `TAP_URL` (rec-controller). `HOST_GATEWAY` is for compose only.
 
@@ -73,8 +74,10 @@ Package `insights` (owned by analysis) exports:
 metadata.json: `{call_uuid, sip_call_id, source:"softphone"|"scenario:<id>", caller, callee, started_at, ended_at, duration_s, tap:{status:"ok"|"partial"|"missing", frames_dropped, reconnects}, files:{baseline:{name,sha256}, tap:{name,sha256}|null}}`
 tap-stats.json: `{frames_received, frames_missing, reconnects, gaps:[{at_ms,len_ms}], complete}`
 insights.json: the object in spec B.6.5, with these changes. `summary` and `outcome` may be null. It may carry `findings` (`insights.schemas.Findings`): `{reason, outcome, next_steps, key_moments, scorecard, failed_steps, needs_review}`; each finding has `evidence` and `quotes:[{turn,words}]`, where `turn` indexes `turns`. A file without `findings` was analysed before findings existed.
+It may also carry `judge` (`insights.schemas.Judge`): `{model, status:"ok"|"failed", verdicts:[{target, verdict:"agree"|"disagree"|"unsure", why}]}` (max 64 verdicts, `why` max 1000 characters). `target` is `summary`, `reason`, `outcome`, `trajectory` (caller mood trend), or `next_step:<i>`, `key_moment:<i>`, `scorecard:<i>`, where `<i>` is the position in that `findings` list. An item without a verdict was not judged. The judge never changes an analyzer value. A file without `judge` has not been judged: the judge was off, has not finished, or the file is older.
+With `JUDGE_MODEL` set, insights-worker publishes twice: it writes insights.json, sends the PUT and `insights_ready` as usual, then judges, writes insights.json again with `judge`, sends the PUT again and `insights_ready` again. A `disagree` on `outcome` or `trajectory` adds the review reason `judge_disagrees` to `findings.needs_review`, so only the second PUT can carry it. A judge error or timeout gives `status:"failed"` and changes nothing else. With `JUDGE_MODEL` empty or unset, it publishes once and writes no `judge`.
 Calls too long for the model context fail analysis: the 8192-token context holds roughly 20,000 characters of transcript, and less for sentiment, which keeps 10 tokens of reply room per turn.
-trace.json (`insights.schemas.Trace`): `{call_uuid, started_at, result:"ready"|"failed", records:[<one per step attempt>]}`. Written before insights.json; if that write fails, the earlier trace.json is put back (or the new one removed). trace-failed.json is the same object, written by any failed analysis; an earlier insights.json and trace.json stay. A later successful run leaves it in place, so compare `started_at`. A job that cannot load the call writes no trace. Traces hold transcript text: same redaction and access control as the transcript, never logged.
+trace.json (`insights.schemas.Trace`): `{call_uuid, started_at, result:"ready"|"failed", records:[<one per step attempt>]}`. A judge request is a record with `step:"judge"` and the judge model in `model`; `judge` is never in `failed_steps`. Written before insights.json; if that write fails, the earlier trace.json is put back (or the new one removed). trace-failed.json is the same object, written by any failed analysis; an earlier insights.json and trace.json stay. A later successful run leaves it in place, so compare `started_at`. A job that cannot load the call writes no trace. Traces hold transcript text: same redaction and access control as the transcript, never logged.
 rtp-<caller|agent>.json (`insights.schemas.LegRtp`): `{stats: {<name>: number >= 0}, answered_s, flaws_verified: bool}`; names are the 18 FreeSWITCH `rtp_audio_<name>` variables `in_*` (`RtpStatName`). Written only for a leg that was answered and received media.
 quality.json: `{caller:<channel>, agent:<channel>, long_silences:[{t,len_s}] (max 50), long_silence_s, talk_over_count, talk_over_s}`; channel `{speech_s, speech_level_dbfs|null, peak_dbfs|null, noise_floor_dbfs|null, clipped_samples, clipped_share|null, flags:["no_signal"|"low_level"|"high_level"|"clipping"|"noisy"]}`.
 `insights.schemas` rejects unknown fields. rec-controller truncates `caller`, `callee` and `sip_call_id` to 256 characters; the api accepts that length.
@@ -104,7 +107,7 @@ PUT `/internal/calls/{uuid}` body. api reads insights.json from storage.
 | `analysis_version` | `1` (default) or `2` |
 | `reason_category` | a reason category (`insights.analysis`) or null |
 | `reason_evidence`, `outcome_evidence` | a finding's `evidence` or null |
-| `needs_review` | list of review reasons (max 7) or null |
+| `needs_review` | list of review reasons (max 8) or null |
 | `scorecard` | `{<id>: {answer, evidence}}` (max 20, id `[a-z_]{1,40}`) or null; `answer` is `yes`, `not_found`, `not_applicable` or null |
 | `trajectory` | `improved`, `worsened`, `flat` or null |
 

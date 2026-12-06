@@ -273,7 +273,7 @@ def test_put_without_new_fields_still_works(env: Any) -> None:
         {"reason_evidence": "verified"},
         {"outcome_evidence": "verified"},
         {"needs_review": ["bored"]},
-        {"needs_review": ["sentiment_worsened"] * 8},
+        {"needs_review": ["sentiment_worsened"] * 9},
         {"scorecard": {"Bad Id": {"answer": "yes", "evidence": "quoted"}}},
         {"scorecard": {"a" * 41: {"answer": "yes", "evidence": "quoted"}}},
         {"scorecard": {f"item_{chr(97 + i)}": {"answer": None, "evidence": "failed"} for i in range(21)}},

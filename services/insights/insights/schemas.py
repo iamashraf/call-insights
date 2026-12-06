@@ -35,8 +35,9 @@ ReviewReason = Literal[
     "caller_ends_negative",
     "sentiment_worsened",
     "tone_words_disagree",
+    "judge_disagrees",
 ]
-TraceStep = StepName | Literal["transcription", "tone"]
+TraceStep = StepName | Literal["transcription", "tone", "judge"]
 
 # Bounds on model and transcript text. Code that builds these types caps the values first, because a
 # ValidationError would quote the text and fail the call.
@@ -189,7 +190,25 @@ class Findings(_Model):
     key_moments: Annotated[list[MomentFinding], Field(max_length=MAX_FINDINGS)]
     scorecard: Annotated[list[ScoreFinding], Field(max_length=MAX_FINDINGS)]
     failed_steps: Annotated[list[StepName], Field(max_length=7)]
-    needs_review: Annotated[list[ReviewReason], Field(max_length=7)]
+    needs_review: Annotated[list[ReviewReason], Field(max_length=8)]
+
+
+# The optional second model's review of the findings (JUDGE_MODEL).
+JudgeTarget = Annotated[
+    str, Field(pattern=r"^(summary|reason|outcome|trajectory|(next_step|key_moment|scorecard):\d{1,2})$")
+]
+
+
+class JudgeVerdict(_Model):
+    target: JudgeTarget  # index = position in the matching findings list
+    verdict: Literal["agree", "disagree", "unsure"]
+    why: Annotated[str, Field(max_length=MAX_NOTE)]
+
+
+class Judge(_Model):
+    model: Annotated[str, Field(max_length=MAX_WHY)]
+    status: Literal["ok", "failed"]
+    verdicts: Annotated[list[JudgeVerdict], Field(max_length=64)]
 
 
 class Insights(_Model):
@@ -208,6 +227,8 @@ class Insights(_Model):
     models: Models
     processing_ms: Count
     findings: Findings | None = None  # None: analysed before findings existed
+    # Left out when None, so files and API responses do not change while the judge is off.
+    judge: Judge | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 # trace.json and trace-failed.json (insights-worker): one record per step attempt.

@@ -5,13 +5,16 @@ from insights.analysis import REASON_CATEGORIES, SCORECARD
 from insights.schemas import (
     AudioQuality,
     Event,
+    Findings,
     Insights,
+    JudgeVerdict,
     LegRtp,
     Metadata,
     NextStepFinding,
     Quote,
     QuoteCheck,
     ReasonCategory,
+    ReviewReason,
     Scenario,
     TapStats,
     Trace,
@@ -203,6 +206,50 @@ def test_failed_outcome_is_stored_as_unknown() -> None:
     i = Insights.model_validate(old | {"summary": None, "outcome": None, "findings": findings})
     assert i.outcome is None and i.findings is not None and i.findings.outcome.evidence == "failed"
     assert i.model_dump(mode="json")["outcome"] is None
+
+
+def test_insights_without_judge_still_valid() -> None:
+    parsed = Insights.model_validate(INSIGHTS)
+    assert parsed.judge is None
+    assert "judge" not in parsed.model_dump(mode="json")  # judge off: the file does not change
+    assert '"judge"' not in parsed.model_dump_json()
+
+
+def test_judge_block_round_trips() -> None:
+    targets = ["summary", "reason", "outcome", "trajectory", "next_step:0", "key_moment:19", "scorecard:3"]
+    judge = {"model": "m", "status": "ok",
+             "verdicts": [{"target": t, "verdict": "disagree", "why": "w"} for t in targets]}  # fmt: skip
+    assert Insights.model_validate(INSIGHTS | {"judge": judge}).model_dump(mode="json")["judge"] == judge
+
+
+@pytest.mark.parametrize(
+    "target", ["turn:1", "next_step:abc", "next_step", "next_step:100", "summary:0", "outcome\n"]
+)
+def test_judge_target_rejects_unknown(target: str) -> None:
+    with pytest.raises(ValidationError):
+        JudgeVerdict(target=target, verdict="agree", why="")
+
+
+def test_judge_step_allowed_in_trace_not_in_failed_steps() -> None:
+    record = {
+        "step": "judge", "attempt": 1, "model": "m", "prompt": None, "reply": None, "parsed": None,
+        "started_at": "2026-12-05T10:00:00Z", "duration_ms": 1, "prompt_tokens": None,
+        "reply_tokens": None, "quote_checks": [], "counts": {}, "error": None,
+    }  # fmt: skip
+    assert TraceRecord.model_validate(record).step == "judge"
+    failed = {"evidence": "failed", "quotes": []}
+    findings: dict[str, Any] = {
+        "reason": failed | {"category": None, "text": ""},
+        "outcome": failed | {"value": None},
+        "next_steps": [],
+        "key_moments": [],
+        "scorecard": [],
+        "failed_steps": [],
+        "needs_review": list(get_args(ReviewReason)),  # every reason at once fits
+    }
+    assert "judge_disagrees" in Findings.model_validate(findings).needs_review
+    with pytest.raises(ValidationError):
+        Findings.model_validate(findings | {"failed_steps": ["judge"]})
 
 
 def test_trace_rejects_a_third_attempt_and_unknown_fields() -> None:
