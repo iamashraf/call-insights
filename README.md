@@ -4,6 +4,11 @@ Call Insights records phone calls on a local FreeSWITCH switch and analyses them
 
 It is a working experiment, built and tested on one Mac. No audio or transcript leaves the machine.
 
+## Demo
+
+The demo video will be added here.
+<!-- Replace the line above with the github.com/user-attachments/assets URL, alone on its line. -->
+
 ## How a call flows
 
 A call reaches FreeSWITCH, which records both sides to a stereo file. With the tap on, the module mod_audio_tap also streams the audio to tap-receiver for the live view. When the call ends, insights-worker analyses the recording.
