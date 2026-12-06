@@ -24,8 +24,9 @@ flowchart LR
   T -->|live turns| A[api]
   C -->|call ended| W
   W -->|insights.json| A
-  T --> H[host proxy :9443]
-  W --> H
+  T --> R[host-relay]
+  W --> R
+  R --> H[host proxy :9443]
   H --> M[Ollama and whisper-server on the Mac]
   A --> U[ui :8443] --> B[Browser]
 ```
@@ -40,6 +41,7 @@ flowchart LR
 | api | `services/api/` | stores calls, serves the browser |
 | ui | `ui/`, `nginx/` | the web app behind nginx |
 | scenario-runner | `services/scenario_runner/` | places scripted test calls with synthetic voices |
+| host-relay | `host-relay/` | forwards the workers' model calls to the host proxy, nothing else |
 
 Every hop uses TLS. The internal services also check each other's client certificates. Details:
 - [docs/CONTRACTS.md](docs/CONTRACTS.md): ports, file formats, the api
@@ -180,16 +182,24 @@ The repo and the images hold no default passwords.
 
 Whoever can read `secrets/pki/ca.key` can issue certificates that a browser trusting this CA accepts. Trust `ca.crt` only in a separate browser profile used for this app. Remove it from that profile when you are done.
 
-### Known limit: containers can reach the Mac's loopback
+### Containers and the Mac's loopback
 
-This is open and not fixed yet.
+podman forwards `host.containers.internal` to the Mac's loopback. A container with a route out could open any TCP port bound to 127.0.0.1 on the Mac: Ollama, whisper-server, your own databases and dev servers, and the podman machine's control API. The stack closes that path:
 
-- freeswitch (with the ESL proxies in its network namespace), tap-receiver and insights-worker sit on the `edge` network.
-- podman forwards `host.containers.internal` to the Mac's loopback. So these containers can open any TCP port bound to 127.0.0.1 on the Mac.
-- That includes Ollama, whisper-server, your own local databases and dev servers, and the podman machine's control endpoints. Binding to 127.0.0.1 does not keep them out.
-- The `internal` network (kamailio, api, rec-controller, scenario-runner, ui) has no route out.
+- tap-receiver and insights-worker sit only on networks with no route out. They reach the host proxy through host-relay, which shares only the `models` network with them. It forwards TCP to `host.containers.internal:9443` and nothing else, so TLS and client certificates pass through unchanged.
+- freeswitch must stay on the `edge` network for the media ports. Its network namespace rejects new connections to the podman host side (192.168.127.0/24, 169.254.0.0/16 and the address of `host.containers.internal`). A one-shot container with only NET_ADMIN adds that rule, and freeswitch does not start until it is in place.
+- The tone model is the one download the workers need. model-fetch, a one-shot container alone on its own network, downloads it into the `model-cache` volume and checks its sha256 values. `make up` runs it before starting the stack, and the workers load the model offline. A complete cache needs no network, so the stack also starts offline.
+- `make check-loopback` checks both on a running stack, with a decoy listener on a random loopback port.
 
-`make host-check` prints a note on this limit.
+What stays open:
+
+- host-relay itself can reach every loopback port. It has no shell and does not parse the traffic.
+- freeswitch can still reach the LAN, the internet and Mac services bound to the LAN address. It also shares `internal` with the other services.
+- model-fetch can also reach the loopback while it runs. It has no secrets and exits after the download or check.
+- `make eval` and `make eval-judge` run tool containers on podman's default network, which still reaches the loopback.
+- After a podman machine restart, run `make down` and then `make up`. Until then freeswitch stays down instead of starting without the rule.
+
+Upgrading from an older checkout: run `make down`, then `podman network rm call-insights_internal` if it still exists (so it is recreated with the new address range), then `make up`. The host-proxy certificate already names `host-proxy`, so no new certificates are needed. model-fetch reuses a tone model already in `model-cache` after one check against the hub.
 
 ### Data
 

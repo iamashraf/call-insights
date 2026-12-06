@@ -32,10 +32,33 @@ _ready = threading.Event()
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tone")
 
 
+def _cache() -> Path:
+    return Path(os.environ.get("MODELSCOPE_CACHE", Path.home() / ".cache" / "modelscope"))
+
+
+def _check(path: Path) -> None:
+    for name, sha in FILES.items():
+        with (path / name).open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != sha:
+                raise RuntimeError(f"checksum mismatch for {name}")
+
+
 def _model_dir() -> str:
-    """Download the pinned snapshot and check it. FunASR would only log a failed download."""
-    hub = importlib.import_module("modelscope.hub.snapshot_download")
-    cache = Path(os.environ.get("MODELSCOPE_CACHE", Path.home() / ".cache" / "modelscope"))
+    """The snapshot fetch() recorded, checked. Never goes online: the workers have no route out."""
+    try:
+        path = Path((_cache() / f".{MODEL_NAME}.path").read_text().strip())
+    except FileNotFoundError:
+        raise RuntimeError("tone model not fetched (the model-fetch service downloads it)") from None
+    _check(path)
+    return str(path)
+
+
+def fetch() -> str:
+    """Download the pinned snapshot unless a checked copy is already recorded; record its path.
+
+    Run by the model-fetch service (`python -m insights.tone`), the only container with a route out.
+    """
+    cache = _cache()
     cache.mkdir(parents=True, exist_ok=True)
     with (cache / f".{MODEL_NAME}.lock").open("a") as lock:
         deadline = time.monotonic() + LOCK_WAIT_S
@@ -47,11 +70,16 @@ def _model_dir() -> str:
                 if time.monotonic() > deadline:
                     raise TimeoutError(f"model download lock held for over {LOCK_WAIT_S:.0f} s") from None
                 time.sleep(1 if LOCK_WAIT_S > 5 else 0.05)
+        try:
+            return _model_dir()
+        except (RuntimeError, OSError):
+            pass
+        hub = importlib.import_module("modelscope.hub.snapshot_download")
         path = Path(hub.snapshot_download(f"iic/{MODEL_NAME}", revision=REVISION, allow_patterns=list(FILES)))
-    for name, sha in FILES.items():
-        with (path / name).open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != sha:
-                raise RuntimeError(f"checksum mismatch for {name}")
+        _check(path)
+        tmp = cache / f".{MODEL_NAME}.path.tmp"
+        tmp.write_text(str(path))
+        tmp.replace(cache / f".{MODEL_NAME}.path")
     return str(path)
 
 
@@ -74,7 +102,7 @@ def ready() -> bool:
 
 
 async def warm() -> None:
-    """Load (and on first run download) the model. Can take minutes; raises if it cannot load."""
+    """Load the fetched model from the cache. Can take a minute; raises if it cannot load."""
     await asyncio.get_running_loop().run_in_executor(_executor, _load)
 
 
@@ -98,3 +126,7 @@ def classify(pcm16k: bytes) -> tuple[Tone, float]:
     if name not in get_args(Tone):
         name = "unknown"
     return cast(Tone, name), min(max(float(score), 0.0), 1.0)
+
+
+if __name__ == "__main__":
+    print(f"tone model ready at {fetch()}")

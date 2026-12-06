@@ -51,9 +51,9 @@ if run uv --version >/dev/null; then ok "uv"; else miss "uv"; fi
 nv=$(run node --version | sed -n 's/^v\([0-9]*\)\..*/\1/p')
 if [ -n "$nv" ] && [ "$nv" -ge 24 ]; then ok "node $nv"; else miss "node 24 or newer"; fi
 
-echo "note edge-network containers can reach Ollama (11434) and whisper-server (8178) directly:"
-echo "     podman forwards host.containers.internal to this Mac's loopback, so binding to 127.0.0.1"
-echo "     does not keep kamailio, freeswitch, ui, tap-receiver or insights-worker out; only the"
-echo "     internal-only services (api, rec-controller, scenario-runner) cannot reach them."
+echo "note only host-relay can reach this Mac's loopback, and it forwards to the host proxy (9443) only."
+echo "     podman forwards host.containers.internal to 127.0.0.1 here, so binding to loopback alone keeps"
+echo "     no container out. tap-receiver and insights-worker are internal-only; freeswitch rejects new"
+echo "     connections to the podman host side. With the stack up, check it: make check-loopback"
 
 exit $missing

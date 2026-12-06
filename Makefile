@@ -22,7 +22,8 @@ PIP_AUDIT_VERSION = 2.10.1
 
 RUN   = $(PODMAN) run --rm --cap-drop ALL --security-opt no-new-privileges
 SRC   = -v "$(CURDIR):/src:ro,Z" -w /src
-IMAGES = kamailio freeswitch esl-filter rec-controller tap-receiver insights-worker api scenario-runner ui
+IMAGES = kamailio freeswitch esl-filter rec-controller tap-receiver insights-worker api scenario-runner ui host-relay \
+         freeswitch-egress
 CONTAINERFILES = $(shell git ls-files '*Containerfile')
 # The FreeSWITCH base image that `make base` builds (ARG BASE in freeswitch/Containerfile).
 FS_BASE = $(shell sed -n 's/^ARG BASE=//p' freeswitch/Containerfile)
@@ -35,12 +36,16 @@ HADOLINT_IGNORE = --ignore DL3008 --ignore DL3018
 
 help:
 	@echo "up down build base module-src pki pki-rotate secrets prompts host-check host-proxy hooks"
-	@echo "test (unit) test-infra e2e (needs secrets) e2e-freeswitch e2e-fake security tls-check check"
+	@echo "test (unit) test-infra e2e (needs secrets) e2e-freeswitch e2e-fake security tls-check check-loopback check"
 	@echo "scenario NAME=<id> eval SET=tuning|holdout eval-judge JUDGE_MODEL=<model>"
 
 # --- stack ---
+# model-fetch runs before `up`, not as a depends_on: podman refuses to start or restart a container whose
+# dependency has exited, so a worker that crashed would stay down.
 up: need-base pki secrets prompts
-	$(COMPOSE) up -d --build
+	$(COMPOSE) build
+	$(COMPOSE) run --rm model-fetch
+	$(COMPOSE) up -d
 
 down:
 	$(COMPOSE) down
@@ -158,8 +163,8 @@ e2e-kamailio:
 e2e-freeswitch: prompts module-src
 	$(PODMAN) build -q -t localhost/call-insights-kamailio kamailio >/dev/null
 	$(PODMAN) build -q -t localhost/call-insights-sipp tests/e2e/sipp >/dev/null
-	$(COMPOSE) build freeswitch esl-filter
-	$(COMPOSE) up -d kamailio freeswitch esl-filter esl-proxy esl-proxy-runner
+	$(COMPOSE) build freeswitch esl-filter freeswitch-egress
+	$(COMPOSE) up -d kamailio freeswitch-net freeswitch-egress freeswitch esl-filter esl-proxy esl-proxy-runner
 	sleep 20
 	$(COMPOSE) --profile test run --rm sipp freeswitch; s=$$?; \
 	$(PODMAN) exec call-insights_freeswitch_1 sh -c 'p=$$(cat /run/freeswitch/esl_admin) && \
@@ -176,11 +181,12 @@ e2e-freeswitch: prompts module-src
 	     nc -z -w 3 $${t%:*} $${t#*:} 2>/dev/null && { echo "reached $$t"; exit 1; }; done; exit 0' \
 	  && echo "ok   internal network reaches neither the Mac (Ollama, whisper) nor the internet" \
 	  || { echo "FAIL internal network has a route out"; s=1; }; \
-	$(RUN) --network call-insights_edge --entrypoint sh localhost/call-insights-sipp -c 'nc -z -w 3 host.containers.internal 11434' \
-	  && echo "note edge network reaches Ollama on the Mac directly (known limit, see host-check)" \
-	  || echo "note edge network did not reach Ollama on 11434 (not running?)"; \
+	$(PODMAN) exec call-insights_freeswitch_1 bash -c 'for t in host.containers.internal:11434 192.168.127.254:11434 192.168.127.1:80; do \
+	     timeout 5 bash -c "exec 3<>/dev/tcp/$${t%:*}/$${t#*:}" 2>/dev/null && { echo "reached $$t"; exit 1; }; done; exit 0' \
+	  && echo "ok   freeswitch reaches neither the Mac's loopback nor gvproxy" \
+	  || { echo "FAIL freeswitch reaches the host side"; s=1; }; \
 	$(PODMAN) rm -f -t 2 call-insights_esl-proxy_1 call-insights_esl-proxy-runner_1 call-insights_esl-filter_1 \
-	  call-insights_freeswitch_1 call-insights_kamailio_1 >/dev/null; exit $$s
+	  call-insights_freeswitch_1 call-insights_freeswitch-egress_1 call-insights_freeswitch-net_1 call-insights_kamailio_1 >/dev/null; exit $$s
 
 # Live audio from mod_audio_tap through rec-controller, tap-receiver, insights-worker and api,
 # with fake model endpoints (tests/e2e/fake). Needs AUDIO_TAP=on and the module clone.
@@ -238,5 +244,10 @@ tls-check:
 	      || { echo "FAIL $$p: no protocol_version alert for TLS 1.1"; exit 1; }; \
 	    openssl s_client -connect 127.0.0.1:$$p -tls1_2 </dev/null >/dev/null 2>&1 || { echo "FAIL $$p: no TLS 1.2"; exit 1; }; \
 	    echo "ok   $$p: TLS 1.2+ only"; done'
+
+# Live check that no container but host-relay reaches this Mac's loopback (make up and make host-proxy first).
+.PHONY: check-loopback
+check-loopback:
+	PODMAN="$(PODMAN)" sh scripts/check-loopback-isolation.sh
 
 check: test security
