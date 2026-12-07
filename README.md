@@ -4,13 +4,6 @@ Call Insights records phone calls on a local FreeSWITCH switch and analyses them
 
 It is a working experiment, built and tested on one Mac. No audio or transcript leaves the machine.
 
-## Demo
-
-The demo video will be added here.
-
-The two voices in the video are Kokoro-82M `af_heart` and `am_michael` (Apache-2.0). The scripted calls in this repo use Piper voices.
-<!-- Replace the line above with the github.com/user-attachments/assets URL, alone on its line. -->
-
 ## How a call flows
 
 A call reaches FreeSWITCH, which records both sides to a stereo file. With the tap on, the module mod_audio_tap also streams the audio to tap-receiver for the live view. When the call ends, insights-worker analyses the recording.
@@ -76,7 +69,7 @@ To call podman-compose directly, add `COMPOSE=podman-compose` to a make command,
    ```
 2. Clone the FreeSWITCH module next to this repo. The build uses the commit named in `freeswitch/mod_audio_tap.commit`.
    ```sh
-   git clone <MOD_AUDIO_TAP_REPO_URL> ../mod_audio_tap
+   git clone https://github.com/iamashraf/mod_audio_tap ../mod_audio_tap
    ```
    To use a clone somewhere else, set `AUDIO_TAP_SRC`.
 3. Copy `.env.example` to `.env`. Set `HOST_LAN_IP` to the Mac's LAN address. Add `AUDIO_TAP=on` for the live view (see [Live tap](#live-tap)).
@@ -100,7 +93,8 @@ To call podman-compose directly, add `COMPOSE=podman-compose` to a make command,
    ```sh
    make up COMPOSE=podman-compose
    ```
-9. Trust `secrets/pki/ca.crt` in a separate browser profile (see [Dev CA](#dev-ca)). Open https://localhost:8443 and log in with the [UI password](#ui-password).
+   The first run also downloads the voice tone model (about 1.1 GB).
+9. Trust `secrets/pki/ca.crt` in a separate browser profile (see [Dev CA](#dev-ca)). Open https://call-analytics.localhost:8443 and log in with the [UI password](#ui-password).
 10. Place a scripted call from the UI's scenario list, or:
     ```sh
     make scenario NAME=password-reset COMPOSE=podman-compose
