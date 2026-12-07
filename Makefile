@@ -203,7 +203,7 @@ e2e-fake: prompts module-src
 # CONFERENCE=on also recreates freeswitch with a test-only conference.conf.xml for the mute case.
 .PHONY: e2e-tap
 e2e-tap:
-	PODMAN="$(PODMAN)" COMPOSE="$(COMPOSE)" PROJECT="$(or $(PROJECT),judgetest)" CONFERENCE="$(CONFERENCE)" \
+	PODMAN="$(PODMAN)" COMPOSE="$(COMPOSE)" PROJECT="$(or $(PROJECT),call-insights)" CONFERENCE="$(CONFERENCE)" \
 	  sh tests/e2e/tap/run.sh
 
 # podman-compose down can hang; remove the two containers directly.

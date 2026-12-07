@@ -130,6 +130,29 @@ Setup, for when the fix lands:
 - Trust `secrets/pki/ca.crt` in the softphone.
 - Password: `podman secret inspect --showsecret --format "{{.SecretData}}" call_insights_sip_password_1001` (or `_2000`)
 
+## Testing mod_audio_tap
+
+[mod_audio_tap](https://github.com/iamashraf/mod_audio_tap) streams call audio from FreeSWITCH over a websocket. This repo tests it live, with a real FreeSWITCH, real calls and the real receiver.
+
+With the stack running and `AUDIO_TAP=on`:
+```sh
+make e2e-tap COMPOSE=podman-compose
+```
+It needs no models and takes about 6 minutes. It recreates tap-receiver, stops insights-worker while it runs, and removes its own test calls afterwards.
+
+| Area | What is checked |
+| --- | --- |
+| Control | start, status, stop reasons, pause and resume, reload, unload refused while taps run |
+| Audio | frame counts, one channel per party, silence kept in time, SIP hold, mute |
+| Failures | receiver restart, frozen receiver, ping timeout, reconnect and resume, dropped frames marked `partial` |
+| Limits and security | tap limit, concurrent calls, wrong token, missing or wrong client certificate, `ws://` refused |
+
+`make e2e-tap CONFERENCE=on` adds conference mute and hold, using a test-only config.
+
+Last run on 2026-12-06 with module commit `fd1d83d`: 224 checks passed, none failed. The conference case failed once on a bug in the test; after the fix, the saved results of that run passed.
+
+Some behaviour is not driven live, for example a stop sent by the server, because this receiver never sends one. Receiver unit tests are in `services/tap_receiver/tests/`. The module's own tests live in its repository.
+
 ## Optional LLM judge
 
 A second local model can review the analysis. It returns `agree`, `disagree` or `unsure` for the summary, reason, outcome, mood trend and each list item. It never changes the analysis.
