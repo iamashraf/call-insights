@@ -1,16 +1,19 @@
 # Call Insights
 
-**Two AI agents review your phone calls. One analyzes, one judges.** Everything runs on your Mac, so no audio or transcript leaves it.
+Call Insights uses two AI agents on your phone calls. The first writes a report on each call. The second checks that report. Both run on your Mac, so audio and transcripts stay there.
 
 ![Whisper and emotion2vec+ feed an analyzer LLM whose output is checked and retried once, then a judge LLM reviews the report and flags disagreements for a human](docs/images/agents.png)
 
-## Why it is worth a look
+## How the report is checked
 
-- **Show your evidence:** the code checks the analyzer's quotes against the transcript. A bad quote gets one retry, then an `unsupported` mark.
-- **A second opinion:** a different model marks each finding `agree`, `disagree` or `unsure`. It never edits the analyzer's answer.
-- **Humans decide:** a `disagree` on outcome or caller mood flags the call for review.
-- **Open the box:** every post-call prompt and reply is saved in a trace.
-- **Measured:** on 12 made-up calls the judge caught 14 of 14 planted errors, with 1 false alarm in 107 items. A small test, not proof on real calls.
+1. The first model, the analyzer, writes the report and quotes the call to support its findings.
+2. The code looks for each quote in the transcript. If one is missing, the analyzer gets one more try. If it still fails, the finding is marked `unsupported`.
+3. A second model, the judge, marks each finding `agree`, `disagree` or `unsure`. It does not change the report.
+4. If the judge disagrees about how the call ended or how the caller's mood changed, the call is flagged for a person to review.
+
+After the call, every prompt and reply is saved, so you can see why a model said what it did.
+
+To test the judge, we put 14 mistakes into reports on 12 made-up calls. It found all 14. It also wrongly disagreed with 1 of the 107 correct findings. This is a small test and says little about real calls.
 
 ## Four models, one call
 
