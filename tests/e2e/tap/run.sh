@@ -3,7 +3,8 @@
 # check.py asserts the saved evidence. Calls are scenario 5000 calls placed with fs_cli inside the
 # freeswitch container (test only; the esl-filter is not involved or changed). No model is used:
 # tap-receiver runs with LIVE_MAX_CALLS=0 and insights-worker is stopped; both are restored at exit,
-# after the test calls' folders are removed so the worker does not analyse them.
+# after the test calls' folders and api rows are removed so the worker does not analyse them
+# and the call list keeps only real calls.
 set -u
 PODMAN=${PODMAN:-podman}
 COMPOSE=${COMPOSE:-podman compose}
@@ -83,9 +84,17 @@ cleanup() {
   "$PODMAN" unpause "$TR" >/dev/null 2>&1; "$PODMAN" start "$TR" >/dev/null 2>&1
   collect
   "$PODMAN" exec "$FS" touch /tmp/livetap.stop >/dev/null 2>&1
+  # rec-controller retries a job for about 62 s. A retry that reached the restarted worker would fail
+  # on the deleted folder and recreate the call's api row, so wait until it gives up on each one.
+  if [ "${worker_was:-}" = true ]; then
+    for i in $(ids i); do log_since "$RC" "$T0" "job not accepted.*$i" || echo "note rec-controller still retrying $i"; done
+  fi
   u=$(ids i; ids g)
   [ -z "$u" ] || box -v "${P}_calls-data:/data" --entrypoint sh "$PY_IMG" -c 'cd /data && for u; do rm -rf ./*/*/*/"$u"; done' sh $u \
     && echo "note removed the test calls' folders from ${P}_calls-data (copies in $OUT/calls)"
+  [ -z "$u" ] || if r=$(box -v "${P}_calls-data:/data" -v "$HERE:/tap:ro,Z" --entrypoint python "$PY_IMG" \
+    /tap/check.py forget /data/api.sqlite3 $u 2>&1); then echo "note $r"
+  else echo "FAIL test call rows not removed from the api database: $r"; s=1; fi
   if [ -n "${LIVE0:-}" ]; then
     export LIVE_MAX_CALLS="$LIVE0"; EXTRA=
     recreate tap-receiver >/dev/null 2>&1 && echo "note tap-receiver recreated with LIVE_MAX_CALLS=$LIVE0" \
@@ -117,6 +126,7 @@ box -v "${P}_scenarios-build:/s" -v "$HERE:/tap:ro,Z" --entrypoint python "$PY_I
 MAX_TAPS=$(sed -n 's/.*name="max-taps" value="\([0-9]*\)".*/\1/p' freeswitch/conf/autoload_configs/audio_tap.conf.xml)
 
 # --- no model during the run
+T0=$(now)
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 LIVE0=$("$PODMAN" exec "$TR" printenv LIVE_MAX_CALLS 2>/dev/null || echo 2)

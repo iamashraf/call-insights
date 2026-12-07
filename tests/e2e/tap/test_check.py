@@ -138,6 +138,27 @@ def test_channel_without_a_far_tone_still_checks_the_tone() -> None:
     assert any("is the 1000 Hz tone" in f for f in check.fails)
 
 
+def test_forget_removes_only_the_given_calls() -> None:
+    import sqlite3
+
+    keep, gone = "11111111-2222-3333-4444-555555555555", "99999999-2222-3333-4444-555555555555"
+    with tempfile.TemporaryDirectory() as tmp:
+        db = f"{tmp}/api.sqlite3"
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE calls (uuid TEXT PRIMARY KEY, source TEXT)")
+        con.execute("CREATE TABLE live_turns (call_uuid TEXT, turn_id TEXT)")
+        for u in (keep, gone):
+            con.execute("INSERT INTO calls VALUES (?, 'x')", (u,))
+            con.execute("INSERT INTO live_turns VALUES (?, '1')", (u,))
+        con.commit()
+        # A non-uuid argument (an empty fact, a glob, SQL) is ignored, not matched.
+        assert check.forget(db, [gone, "", "*", "' OR 1=1 --"]) == 1
+        assert check.forget(db, []) == 0
+        assert con.execute("SELECT uuid FROM calls").fetchall() == [(keep,)]
+        assert con.execute("SELECT call_uuid FROM live_turns").fetchall() == [(keep,)]
+        con.close()
+
+
 def test_events_parse_through_noise_and_encoding() -> None:
     text = "Content-Type: text/event-plain\n" + EVENT.format(
         kind="overrun", uuid=UUID, body='{"frames_dropped":5,"new":5}'
