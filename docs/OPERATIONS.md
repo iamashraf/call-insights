@@ -61,3 +61,10 @@ Upgrading from an older checkout: run `make down`, then `podman network rm call-
 - `make e2e-freeswitch` and `make e2e-fake`: the real FreeSWITCH, and the live audio path with fake models.
 - `make security`: ruff, pip-audit, npm audit, gitleaks, hadolint, trivy and TLS checks.
 - `make eval SET=tuning|holdout`: sentiment accuracy on typed test sets. Measured on 2026-12-05 with `llama3.1:8b`: 94.2% tuning, 91.4% holdout.
+
+## Security
+
+- Ports 5061 (SIP) and 16384-16484/udp (media) are open to your LAN. Run `make down` when you do not use the stack.
+- Anyone who can read `secrets/pki/ca.key` can make certificates your trusting browser accepts. Use a separate profile and remove the CA when done.
+- There are no default passwords.
+- Recordings and transcripts stay on the Mac. Transcript text has personal data redacted by default.

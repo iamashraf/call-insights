@@ -55,7 +55,7 @@ build: need-base prompts
 
 # Listed first by `up` and `build`, so a missing module clone or base image stops them before pki and secrets.
 need-base: module-src
-	@$(PODMAN) image exists $(FS_BASE) || { echo "need-base: no image $(FS_BASE); run make base first (see README)" >&2; exit 1; }
+	@$(PODMAN) image exists $(FS_BASE) || { echo "need-base: no image $(FS_BASE); run make base first (see docs/SETUP.md)" >&2; exit 1; }
 
 # The pinned mod_audio_tap commit (freeswitch/mod_audio_tap.commit), exported to build/mod_audio_tap.
 module-src:
