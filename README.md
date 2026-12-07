@@ -7,6 +7,8 @@ It is a working experiment, built and tested on one Mac. No audio or transcript 
 ## Demo
 
 The demo video will be added here.
+
+The two voices in the video are Kokoro-82M `af_heart` and `am_michael` (Apache-2.0). The scripted calls in this repo use Piper voices.
 <!-- Replace the line above with the github.com/user-attachments/assets URL, alone on its line. -->
 
 ## How a call flows
