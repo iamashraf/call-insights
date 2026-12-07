@@ -79,7 +79,7 @@ export default function CallReport({ detail, insights, trace }: Props) {
             </Verdict>
           </Timeline>
           <TonePanel insights={insights} />
-          <QualityPanel quality={detail.quality} />
+          <QualityPanel quality={detail.quality} source={detail.call.source} />
         </div>
         <TranscriptPane
           uuid={detail.call.uuid}

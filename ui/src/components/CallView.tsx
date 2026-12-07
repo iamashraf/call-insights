@@ -110,7 +110,7 @@ export default function CallView({ detail }: { detail: CallDetail }) {
 
       <Timeline turns={turns} moments={insights?.key_moments ?? []} />
       {insights && <TonePanel insights={insights} />}
-      {!running && <QualityPanel quality={detail.quality} />}
+      {!running && <QualityPanel quality={detail.quality} source={detail.call.source} />}
 
       {!running && (
         <section className={styles.card} aria-labelledby="recording">

@@ -41,7 +41,7 @@ function audioCell(c: ChannelQuality | undefined, measure: Measure): string {
 
 const plural = (n: number, word: string) => `${String(n)} ${word}${n === 1 ? "" : "s"}`;
 
-export default function QualityPanel({ quality }: { quality: Quality | null }) {
+export default function QualityPanel({ quality, source }: { quality: Quality | null; source: string | undefined }) {
   const legs = [quality?.network.caller, quality?.network.agent];
   const audio = quality?.audio ?? null;
   const noSignal = audio && [audio.caller, audio.agent].some((c) => c.flags.includes("no_signal"));
@@ -70,6 +70,9 @@ export default function QualityPanel({ quality }: { quality: Quality | null }) {
           ))}
         </tbody>
       </table>
+      {source?.startsWith("scenario:") && !legs[1] && (
+        <p>Scripted calls have no agent leg: FreeSWITCH plays the agent's lines itself.</p>
+      )}
 
       <h3>Audio: measured from the recording</h3>
       {audio ? (

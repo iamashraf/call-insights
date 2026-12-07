@@ -19,4 +19,4 @@ turns:
   - { speaker: caller, text: "Great. Honestly, I was thinking about cancelling, but you've sorted it. I really appreciate it." }
   - { speaker: agent, text: "I'm glad. Is there anything else I can help with?" }
   - { speaker: caller, text: "No, that's it. Thanks, Amy. Have a good one." }
-  - { speaker: agent, text: "You too, Daniel. Bye now." }
+  - { speaker: agent, text: "You too, Daniel. Goodbye." }

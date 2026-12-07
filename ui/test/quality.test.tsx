@@ -57,6 +57,12 @@ const row = (scope: HTMLElement, name: string) =>
     .map((c) => c.textContent);
 
 describe("call quality", () => {
+  it("says why a scripted call has no agent leg", async () => {
+    fakeApi({ ...SESSION, [ONE]: detail({ quality: QUALITY }, { source: "scenario:billing-dispute" }) });
+    open(`/calls/${UUID}`);
+    expect((await panel()).textContent).toContain("Scripted calls have no agent leg");
+  });
+
   it("shows each measure per leg and channel, with flags and units", async () => {
     fakeApi({ ...SESSION, [ONE]: detail({ quality: QUALITY }) });
     open(`/calls/${UUID}`);
