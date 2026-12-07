@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import { call, detail, fakeApi, FakeSocket, turn, UUID } from "./fakes";
+import { call, detail, fakeApi, FakeSocket, insights, turn, UUID } from "./fakes";
 
 const SESSION = { "GET /api/auth/session": { csrf_token: "tok" } };
 const LIST = "GET /api/calls?limit=100";
@@ -198,6 +198,25 @@ describe("call in progress", () => {
     FakeSocket.event("insights_ready", {});
     await screen.findByText("Caller was charged twice.");
     await waitFor(() => { expect(path).toBe(`/calls/${UUID}`); });
+  });
+
+  it("shows the judge verdicts published after the switch to the final view", async () => {
+    const routes: Record<string, unknown> = {
+      ...SESSION,
+      [ONE]: detail({ insights: null }, { status: "processing" }),
+    };
+    fakeApi(routes);
+    open(`/live/${UUID}`);
+    await screen.findByText(/Analyzing/);
+    routes[ONE] = detail();
+    FakeSocket.event("insights_ready", {});
+    await waitFor(() => { expect(path).toBe(`/calls/${UUID}`); });
+    await screen.findByText("Caller was charged twice.");
+    act(() => FakeSocket.last.onopen?.());
+    const judge ={ model: "judge-m", status: "ok", verdicts: [{ target: "summary", verdict: "agree", why: "fits" }] };
+    routes[ONE] = detail({ insights: { ...insights, judge } });
+    FakeSocket.event("insights_ready", {});
+    await screen.findByText("Judge agrees");
   });
 
   it("reconnects after the socket drops and ignores junk", async () => {
