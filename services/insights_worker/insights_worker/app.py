@@ -223,7 +223,7 @@ class Worker:
         await self._mark(prefix, "publish")
         await self._settle(measuring)
         try:
-            await self._publish(uuid, prefix, publish)
+            await self._publish(uuid, prefix, publish, done=result.judge is None)
         except Exception as exc:
             if _retryable(exc):
                 self._pending[uuid] = prefix
@@ -233,8 +233,7 @@ class Worker:
             await self._judge(uuid, prefix, trace, result, result.judge.model)
 
     async def _judge(self, uuid: str, prefix: str, trace: TraceLog, result: Insights, model: str) -> None:
-        """Runs after the first publish. Its marker turns a stop or crash into judge failed at next start."""
-        await self._mark(prefix, "publish")
+        """Runs after the first publish, with `.job` still at publish (see _publish)."""
         verdicts = await judge.judge(result, model, trace)
         written = False
         try:
@@ -249,10 +248,12 @@ class Worker:
             if not written or _retryable(exc):
                 self._pending[uuid] = prefix
 
-    async def _publish(self, uuid: str, prefix: str, body: dict[str, Any]) -> None:
+    async def _publish(self, uuid: str, prefix: str, body: dict[str, Any], done: bool = True) -> None:
+        """done=False keeps `.job` at publish: a judge that never finishes is sent as failed at next start."""
         await self._send("PUT", f"/internal/calls/{uuid}", body)
         await self._event("insights_ready", uuid, {})
-        await self._mark(prefix, None)
+        if done:
+            await self._mark(prefix, None)
 
     async def _deliver_pending(self) -> None:
         for uuid, prefix in list(self._pending.items()):

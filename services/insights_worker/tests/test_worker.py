@@ -1421,6 +1421,29 @@ def test_failed_republish_after_judging_is_sent_again(
     assert "judge_disagrees" in later.requests[0][2]["needs_review"]
 
 
+def test_death_between_the_first_publish_and_judging_is_sent_as_judge_failed(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JUDGE_MODEL", JUDGE)
+    api = Api()
+    w = _worker(tmp_path, api)
+    _seed(w)
+
+    def info(msg: str, *a: object, **k: object) -> None:
+        if msg.startswith("insights ready"):
+            raise Died
+
+    with monkeypatch.context() as m:
+        m.setattr(app_module.log, "info", info)
+        with pytest.raises(Died):
+            asyncio.run(w.process(UUID))
+    assert _sent(api) == ["PUT", "insights_ready"] and "JudgeReply" not in fakes.chat_calls
+    later = Api()
+    assert _restart(tmp_path, later)[1] == []
+    assert _sent(later) == ["PUT", "insights_ready"] and "JudgeReply" not in fakes.chat_calls
+    assert _insights(w)["judge"] == {"model": JUDGE, "status": "failed", "verdicts": []}
+
+
 def test_unpublished_first_result_is_not_judged_and_is_sent_as_judge_failed(
     tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
