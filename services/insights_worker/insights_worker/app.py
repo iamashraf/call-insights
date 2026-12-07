@@ -12,7 +12,7 @@ from typing import Any, Literal, cast
 import httpx
 from fastapi import FastAPI
 from insights import tls, tone
-from insights.schemas import CallUuid, Event, Findings, Insights, Metadata
+from insights.schemas import MAX_WHY, CallUuid, Event, Findings, Insights, Judge, Metadata
 from insights.storage import UUID_RE, Storage
 from pydantic import BaseModel, ConfigDict
 
@@ -194,6 +194,9 @@ class Worker:
             prefix = folder
             measuring.add(asyncio.create_task(self._quality(uuid, prefix, baseline)))
             result = await pipeline.analyze(meta, baseline, trace)
+            if (model := os.environ.get("JUDGE_MODEL", "").strip()) and result.turns:
+                pending = Judge(model=model[:MAX_WHY], status="pending", verdicts=[])
+                result = result.model_copy(update={"judge": pending})
             body = result.model_dump_json(indent=2).encode()
             publish = _publish_body(result, prefix)
             await self._mark(prefix, "writing")
@@ -226,26 +229,24 @@ class Worker:
                 self._pending[uuid] = prefix
             raise
         log.info("insights ready in %d ms", result.processing_ms, extra={"call_uuid": uuid})
-        if (model := os.environ.get("JUDGE_MODEL", "").strip()) and result.turns:
-            await self._judge(uuid, prefix, trace, result, model)
+        if result.judge:
+            await self._judge(uuid, prefix, trace, result, result.judge.model)
 
     async def _judge(self, uuid: str, prefix: str, trace: TraceLog, result: Insights, model: str) -> None:
-        """Runs after the first publish. A stop or crash while judging leaves the call ready, unjudged."""
+        """Runs after the first publish. Its marker turns a stop or crash into judge failed at next start."""
+        await self._mark(prefix, "publish")
         verdicts = await judge.judge(result, model, trace)
         written = False
         try:
             judged = judge.apply(result, verdicts)
             body = judged.model_dump_json(indent=2).encode()
             publish = _publish_body(judged, prefix)
-            await self._mark(prefix, "publish")
             await self._write_results(prefix, trace, body)
             written = True
             await self._publish(uuid, prefix, publish)
         except Exception as exc:
             log.warning("judged result not published: %s", type(exc).__name__, extra={"call_uuid": uuid})
-            if not written:
-                await self._mark(prefix, None)
-            elif _retryable(exc):
+            if not written or _retryable(exc):
                 self._pending[uuid] = prefix
 
     async def _publish(self, uuid: str, prefix: str, body: dict[str, Any]) -> None:
@@ -271,6 +272,9 @@ class Worker:
             await self._event("insights_failed", uuid, {"reason": "RepeatedCrash"})
             return
         result = Insights.model_validate_json(await asyncio.to_thread(self.storage.get, key))
+        if result.judge and result.judge.status == "pending":
+            result = result.model_copy(update={"judge": result.judge.model_copy(update={"status": "failed"})})
+            await asyncio.to_thread(self.storage.put, key, result.model_dump_json(indent=2).encode())
         await self._publish(uuid, prefix, _publish_body(result, prefix))
 
     async def _write_results(self, prefix: str, trace: TraceLog, insights: bytes) -> None:

@@ -221,6 +221,11 @@ def test_judge_block_round_trips() -> None:
     assert Insights.model_validate(INSIGHTS | {"judge": judge}).model_dump(mode="json")["judge"] == judge
 
 
+def test_pending_judge_round_trips() -> None:
+    judge = {"model": "m", "status": "pending", "verdicts": []}
+    assert Insights.model_validate(INSIGHTS | {"judge": judge}).model_dump(mode="json")["judge"] == judge
+
+
 @pytest.mark.parametrize(
     "target", ["turn:1", "next_step:abc", "next_step", "next_step:100", "summary:0", "outcome\n"]
 )

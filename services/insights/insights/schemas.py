@@ -203,7 +203,7 @@ class JudgeVerdict(_Model):
 
 class Judge(_Model):
     model: Annotated[str, Field(max_length=MAX_WHY)]
-    status: Literal["ok", "failed"]
+    status: Literal["pending", "ok", "failed"]
     verdicts: Annotated[list[JudgeVerdict], Field(max_length=64)]
 
 

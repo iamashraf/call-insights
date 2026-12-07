@@ -60,8 +60,10 @@ export default function CallReport({ detail, insights, trace }: Props) {
             <p>{summary}</p>
             <Verdict judge={judge} target="summary" />
             {judge && (
-              <p className={styles.note}>
-                {judge.status === "failed" ? "Judge failed" : "Verdicts by judge model"}: {judge.model}
+              <p className={styles.note} role="status">
+                {judge.status === "pending"
+                  ? "Judge is reviewing…"
+                  : `${judge.status === "failed" ? "Judge failed" : "Verdicts by judge model"}: ${judge.model}`}
               </p>
             )}
           </section>

@@ -208,15 +208,17 @@ describe("call in progress", () => {
     fakeApi(routes);
     open(`/live/${UUID}`);
     await screen.findByText(/Analyzing/);
-    routes[ONE] = detail();
+    routes[ONE] = detail({ insights: { ...insights, judge: { model: "judge-m", status: "pending", verdicts: [] } } });
     FakeSocket.event("insights_ready", {});
     await waitFor(() => { expect(path).toBe(`/calls/${UUID}`); });
-    await screen.findByText("Caller was charged twice.");
+    const note = await screen.findByText("Judge is reviewing…");
     act(() => FakeSocket.last.onopen?.());
-    const judge ={ model: "judge-m", status: "ok", verdicts: [{ target: "summary", verdict: "agree", why: "fits" }] };
+    const judge = { model: "judge-m", status: "ok", verdicts: [{ target: "summary", verdict: "agree", why: "fits" }] };
     routes[ONE] = detail({ insights: { ...insights, judge } });
     FakeSocket.event("insights_ready", {});
     await screen.findByText("Judge agrees");
+    expect(note.textContent).toBe("Verdicts by judge model: judge-m");
+    expect(note.getAttribute("role")).toBe("status");
   });
 
   it("reconnects after the socket drops and ignores junk", async () => {

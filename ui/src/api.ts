@@ -53,7 +53,7 @@ const findings = z.object({
 
 const judge = z.object({
   model: z.string(),
-  status: z.enum(["ok", "failed"]),
+  status: z.enum(["pending", "ok", "failed"]),
   verdicts: z.array(z.object({ target: z.string(), verdict: z.enum(["agree", "disagree", "unsure"]), why: z.string() })),
 });
 

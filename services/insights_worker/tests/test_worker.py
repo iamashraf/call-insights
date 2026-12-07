@@ -1260,11 +1260,12 @@ def _insights(w: Worker) -> dict[str, Any]:
 
 
 def _judge_sees_the_published_analysis(fakes: Fakes, w: Worker, api: Api) -> list[bool]:
-    """From inside the judge request: the analysis is already stored, unjudged, and published."""
+    """From inside the judge request: the analysis is already stored with judge pending, and published."""
     seen: list[bool] = []
 
     async def check() -> None:
-        seen.append("judge" not in _insights(w) and _sent(api)[-2:] == ["PUT", "insights_ready"])
+        pending = _insights(w).get("judge") == {"model": JUDGE, "status": "pending", "verdicts": []}
+        seen.append(pending and _sent(api)[-2:] == ["PUT", "insights_ready"])
 
     fakes.on_judge = check
     return seen
@@ -1331,7 +1332,7 @@ def test_judge_failure_keeps_call_ready(
 
 
 @pytest.mark.parametrize("how", ["stop", "crash"])
-def test_cancel_during_judge_leaves_no_job_marker(
+def test_cancel_during_judge_ends_as_failed_at_the_next_start(
     tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     monkeypatch.setenv("JUDGE_MODEL", JUDGE)
@@ -1359,15 +1360,17 @@ def test_cancel_during_judge_leaves_no_job_marker(
                 asyncio.run(w.process(UUID))
         else:
             asyncio.run(stop())
-        assert not w.storage.path(f"{PREFIX}/.job").exists()
+        assert _insights(w)["judge"] == {"model": JUDGE, "status": "pending", "verdicts": []}
     assert "insights_failed" not in _sent(api)
     prompts = len(fakes.prompts)
     later = Api()
-    assert _restart(tmp_path, later)[1] == [] and later.requests == [] and len(fakes.prompts) == prompts
-    assert "judge" not in _insights(w)
+    assert _restart(tmp_path, later)[1] == [] and len(fakes.prompts) == prompts
+    assert _sent(later) == ["PUT", "insights_ready"] and later.requests[0][2] == api.requests[0][2]
+    assert _insights(w)["judge"] == {"model": JUDGE, "status": "failed", "verdicts": []}
+    assert not w.storage.path(f"{PREFIX}/.job").exists()
 
 
-def test_failed_rewrite_after_judging_keeps_the_first_analysis(
+def test_failed_rewrite_after_judging_sends_the_first_analysis_as_judge_failed(
     tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("JUDGE_MODEL", JUDGE)
@@ -1387,8 +1390,13 @@ def test_failed_rewrite_after_judging_keeps_the_first_analysis(
     fakes.on_judge = disk_full
     asyncio.run(w.process(UUID))
     assert "JudgeReply" in fakes.chat_calls and _sent(api) == ["PUT", "insights_ready"]
-    assert "judge" not in _insights(w)
+    assert _insights(w)["judge"] == {"model": JUDGE, "status": "pending", "verdicts": []}
     assert all(r.step != "judge" for r in _trace(w).records)
+    assert w._pending == {UUID: PREFIX}
+    later = Api()
+    _restart(tmp_path, later)
+    assert _sent(later) == ["PUT", "insights_ready"] and later.requests[0][2] == api.requests[0][2]
+    assert _insights(w)["judge"] == {"model": JUDGE, "status": "failed", "verdicts": []}
     assert not w.storage.path(f"{PREFIX}/.job").exists()
 
 
@@ -1411,6 +1419,23 @@ def test_failed_republish_after_judging_is_sent_again(
     _restart(tmp_path, later)
     assert _sent(later) == ["PUT", "insights_ready"] and len(fakes.prompts) == prompts
     assert "judge_disagrees" in later.requests[0][2]["needs_review"]
+
+
+def test_unpublished_first_result_is_not_judged_and_is_sent_as_judge_failed(
+    tmp_path: Path, fakes: Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JUDGE_MODEL", JUDGE)
+    w = _worker(tmp_path, Api(fail=100, status=400))
+    _seed(w)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(w.process(UUID))
+    assert "JudgeReply" not in fakes.chat_calls
+    assert _insights(w)["judge"] == {"model": JUDGE, "status": "pending", "verdicts": []}
+    later = Api()
+    assert _restart(tmp_path, later)[1] == []
+    assert _sent(later) == ["PUT", "insights_ready"] and "JudgeReply" not in fakes.chat_calls
+    assert "judge_disagrees" not in later.requests[0][2]["needs_review"]
+    assert _insights(w)["judge"] == {"model": JUDGE, "status": "failed", "verdicts": []}
 
 
 @pytest.mark.parametrize("dies", ["before", "after"])
@@ -1442,6 +1467,7 @@ def test_death_around_the_judged_rewrite_is_sent_at_the_next_start(
     assert _sent(later) == ["PUT", "insights_ready"]
     judged = "judge_disagrees" in later.requests[0][2]["needs_review"]
     assert judged == (dies == "after")
+    assert _insights(w)["judge"]["status"] == ("ok" if dies == "after" else "failed")
 
 
 def test_cloud_models_are_refused(

@@ -440,6 +440,13 @@ describe("judge verdicts", () => {
     expect(screen.queryByText("Judge agrees")).toBeNull();
   });
 
+  it("pending judge says it is reviewing, in a polite status region, and shows no verdict", async () => {
+    fakeApi({ ...SESSION, [ONE]: judged([], "pending"), [TRACE]: TRACED });
+    open();
+    expect((await screen.findByText("Judge is reviewing…")).getAttribute("role")).toBe("status");
+    expect(screen.queryByText(/gpt-oss:20b|Judge agrees|Judge failed/)).toBeNull();
+  });
+
   it("judge reason with <script> is shown as text", async () => {
     const why = "<script>alert(4)</script>";
     fakeApi({ ...SESSION, [ONE]: judged([verdict("reason", "disagree", why)]), [TRACE]: TRACED });
