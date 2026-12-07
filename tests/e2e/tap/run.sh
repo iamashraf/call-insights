@@ -8,7 +8,7 @@
 set -u
 PODMAN=${PODMAN:-podman}
 COMPOSE=${COMPOSE:-podman compose}
-P=${PROJECT:-judgetest}
+P=${PROJECT:-call-insights}
 CONFERENCE=${CONFERENCE:-off}
 FS=${P}_freeswitch_1
 TR=${P}_tap-receiver_1
