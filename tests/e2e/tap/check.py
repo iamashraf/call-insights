@@ -675,8 +675,8 @@ def forget(db: str, uuids: list[str]) -> int:
     con = sqlite3.connect(db, timeout=30)
     try:
         with con:
-            con.execute(f"DELETE FROM live_turns WHERE call_uuid IN ({marks})", uuids)
-            return con.execute(f"DELETE FROM calls WHERE uuid IN ({marks})", uuids).rowcount
+            con.execute(f"DELETE FROM live_turns WHERE call_uuid IN ({marks})", uuids)  # noqa: S608
+            return con.execute(f"DELETE FROM calls WHERE uuid IN ({marks})", uuids).rowcount  # noqa: S608
     finally:
         con.close()
 

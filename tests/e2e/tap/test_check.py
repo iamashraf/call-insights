@@ -129,7 +129,8 @@ def test_frame_count_that_disagrees_with_the_file_fails() -> None:
 def test_channel_without_a_far_tone_still_checks_the_tone() -> None:
     # c8: the conference member's write side is not a test tone, so folder() passes other=None.
     def tone(hz: int) -> array.array:
-        return array.array("h", (int(8000 * math.sin(2 * math.pi * hz * n / 16000)) for n in range(3 * 16000)))
+        samples = (int(8000 * math.sin(2 * math.pi * hz * n / 16000)) for n in range(3 * 16000))
+        return array.array("h", samples)
 
     check.fails.clear()
     check.channel("own", tone(AGENT_HZ), 16000, AGENT_HZ, None)
