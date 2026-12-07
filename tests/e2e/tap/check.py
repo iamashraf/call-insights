@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import sys
 import wave
 from urllib.parse import unquote
@@ -665,9 +666,26 @@ def verify(out: str) -> None:
     print(f"{len(fails)} failed" if fails else "all passed")
 
 
+def forget(db: str, uuids: list[str]) -> int:
+    """Deletes the api rows (calls, live_turns) of the given test calls; returns the calls removed."""
+    uuids = [u for u in uuids if re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", u)]
+    if not uuids:
+        return 0
+    marks = ",".join("?" * len(uuids))
+    con = sqlite3.connect(db, timeout=30)
+    try:
+        with con:
+            con.execute(f"DELETE FROM live_turns WHERE call_uuid IN ({marks})", uuids)
+            return con.execute(f"DELETE FROM calls WHERE uuid IN ({marks})", uuids).rowcount
+    finally:
+        con.close()
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "tones":
         tones(sys.argv[2])
+    elif sys.argv[1] == "forget":
+        print(f"removed {forget(sys.argv[2], sys.argv[3:])} test call rows from the api database")
     else:
         verify(sys.argv[2])
         sys.exit(1 if fails else 0)
