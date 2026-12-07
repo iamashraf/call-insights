@@ -64,7 +64,7 @@ It needs no models and takes about 6 minutes. It recreates tap-receiver, stops i
 
 `make e2e-tap CONFERENCE=on` adds conference mute and hold, using a test-only config.
 
-Last run on 2026-12-06 with module commit `fd1d83d`: 224 checks passed, none failed. The conference case failed once on a bug in the test; after the fix, the saved results of that run passed.
+Last run on 2026-12-06 with module commit `fd1d83d`: 224 checks passed, none failed. The conference case failed once on a bug in the test. After the fix, the saved results of that run passed.
 
 Some behaviour is not driven live, for example a stop sent by the server, because this receiver never sends one. Receiver unit tests are in `services/tap_receiver/tests/`. The module's own tests live in its repository.
 

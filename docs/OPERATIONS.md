@@ -33,9 +33,11 @@ Whoever can read `secrets/pki/ca.key` can issue certificates that a browser trus
 
 podman forwards `host.containers.internal` to the Mac's loopback. A container with a route out could open any TCP port bound to 127.0.0.1 on the Mac: Ollama, whisper-server, your own databases and dev servers, and the podman machine's control API. The stack closes that path:
 
-- tap-receiver and insights-worker sit only on networks with no route out. They reach the host proxy through host-relay, which shares only the `models` network with them. It forwards TCP to `host.containers.internal:9443` and nothing else, so TLS and client certificates pass through unchanged.
+- tap-receiver and insights-worker sit only on networks with no route out. They reach the host proxy through host-relay, which shares only the `models` network with them. host-relay forwards TCP to `host.containers.internal:9443` and nothing else, so TLS and client certificates pass through unchanged.
 - freeswitch must stay on the `edge` network for the media ports. Its network namespace rejects new connections to the podman host side (192.168.127.0/24, 169.254.0.0/16 and the address of `host.containers.internal`). A one-shot container with only NET_ADMIN adds that rule, and freeswitch does not start until it is in place.
-- The tone model is the one download the workers need. model-fetch, a one-shot container alone on its own network, downloads it into the `model-cache` volume and checks its sha256 values. `make up` runs it before starting the stack, and the workers load the model offline. A complete cache needs no network, so the stack also starts offline.
+- The tone model is the one download the workers need. model-fetch, a one-shot container alone on its own network, downloads it into the `model-cache` volume and checks its sha256 values.
+  - `make up` runs model-fetch before starting the stack, and the workers load the model offline.
+  - A complete cache needs no network, so the stack also starts offline.
 - `make check-loopback` checks both on a running stack, with a decoy listener on a random loopback port.
 
 What stays open:
@@ -46,7 +48,13 @@ What stays open:
 - `make eval` and `make eval-judge` run tool containers on podman's default network, which still reaches the loopback.
 - After a podman machine restart, run `make down` and then `make up`. Until then freeswitch stays down instead of starting without the rule.
 
-Upgrading from an older checkout: run `make down`, then `podman network rm call-insights_internal` if it still exists (so it is recreated with the new address range), then `make up`. The host-proxy certificate already names `host-proxy`, so no new certificates are needed. model-fetch reuses a tone model already in `model-cache` after one check against the hub.
+Upgrading from an older checkout:
+
+1. Run `make down`.
+2. Run `podman network rm call-insights_internal` if the network still exists, so it is recreated with the new address range.
+3. Run `make up`.
+
+The host-proxy certificate already names `host-proxy`, so no new certificates are needed. model-fetch reuses a tone model already in `model-cache` after one check against the hub.
 
 ## Limits
 

@@ -1,6 +1,8 @@
 # Call quality
 
-The call view's "Call quality" panel shows what the network delivered on each leg and how the recorded audio sounds on each channel. It has no overall score: each measure is shown with its unit, and a flag names the threshold it crossed. Missing data reads "unavailable", never 0.
+The call view's "Call quality" panel shows what the network delivered on each leg and how the recorded audio sounds on each channel.
+
+It has no overall score. The panel shows each measure with its unit, and a flag names the threshold it crossed. Missing data reads "unavailable", never 0.
 
 ## Where the data comes from
 
@@ -33,7 +35,9 @@ A broken stream can read "0 flaws, MOS 4.5" (v1.11.4 `switch_rtp.c`):
 - `do_mos` resets flaws to 0 when they exceed the packets it counted.
 - R, MOS and the loss estimate keep their defaults (100, 4.5, 0) until `check_jitter` runs. It skips the first 10 packets, and pauses and DTMF reset it.
 
-rec-controller writes `flaws_verified` with each leg. When flaws are 0 and the quality percentage is 100, it requires `in_media_packet_count × in_mean_interval` to cover at least 90% of the leg's answered time. If the check fails, or a value is missing, the panel shows "unverified" for flaws, loss estimate and MOS. Hold or silence suppression lowers the packet count, so such calls read "unverified" too.
+rec-controller writes `flaws_verified` with each leg. When flaws are 0 and the quality percentage is 100, it requires `in_media_packet_count × in_mean_interval` to cover at least 90% of the leg's answered time.
+
+If the check fails, or a value is missing, the panel shows "unverified" for flaws, loss estimate and MOS. Hold or silence suppression lowers the packet count, so such calls read "unverified" too.
 
 A leg's stats are unavailable when:
 - the leg was never answered. It writes no file, so an unanswered call gets no call folder.
@@ -78,7 +82,7 @@ The thresholds are starting points taken from the references above, not values t
 
 ## Failure handling
 
-- The audio measures run in their own task. A failure is logged and `quality.json` is not written; the analysis goes on.
+- The audio measures run in their own task. A failure is logged and `quality.json` is not written. The analysis goes on.
 - Publishing the analysis waits at most 2 s for the measures. They normally finish long before transcription.
 - `quality.json` is written even when the analysis fails.
 - The api reads each file on its own, and the UI turns invalid quality data into "unavailable" without losing the rest of the call.
